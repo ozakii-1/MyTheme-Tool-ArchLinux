@@ -1,0 +1,46 @@
+# Nord Theme for Starship Prompt
+format = """
+[╭─](#4c566a)$username$hostname$directory$git_branch$git_status
+[╰─λ](#88c0d0) $character"""
+
+right_format = """$cmd_duration $time"""
+
+[username]
+show_always = true
+style_user = "bold #c25afe"
+format = "[Wassim]($style) "
+
+[hostname]
+ssh_only = false
+style = "bold #81a1c1"
+format = "at [$hostname]($style) "
+
+[directory]
+style = "bold #8fbcbb"
+format = "in [$path]($style) "
+truncation_length = 3
+truncation_symbol = "…/"
+
+[git_branch]
+style = "bold #b48ead"
+format = "on [$symbol$branch]($style) "
+symbol = " "
+
+[git_status]
+style = "bold #d08770"
+format = "[$all_status$ahead_behind]($style)"
+
+[character]
+success_symbol = "[❯](#a3be8c)"
+error_symbol = "[❯](#bf616a)"
+
+[cmd_duration]
+min_time = 2_000
+style = "#ebcb8b"
+format = "took [$duration]($style)"
+
+[time]
+disabled = false
+time_format = "%R"
+style = "#4c566a"
+format = "[$time]($style)"

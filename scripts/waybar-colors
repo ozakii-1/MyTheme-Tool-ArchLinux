@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+import sys
+import os
+import re
+import colorsys
+import subprocess
+import warnings
+from PIL import Image
+
+WAYBAR_DIR = os.path.expanduser("~/.config/waybar")
+COLORS_FILE = os.path.join(WAYBAR_DIR, "colors.css")
+STYLE_FILE = os.path.join(WAYBAR_DIR, "style.css")
+THEMES_DIR = os.path.join(WAYBAR_DIR, "themes")
+CANDY_THEME = os.path.join(THEMES_DIR, "candy-pills.css")
+STATE_FILE = os.path.expanduser("~/.config/navbar_color_mode")
+ACCENT_FILE = os.path.expanduser("~/.config/theme_accent_color")
+HYPR_CONF = os.path.expanduser("~/.config/hypr/hyprland.lua")
+HYPRPAPER_CONF = os.path.expanduser("~/.config/hypr/hyprpaper.conf")
+
+def get_accent():
+    acc = None
+    if os.path.exists(ACCENT_FILE):
+        try:
+            with open(ACCENT_FILE) as f:
+                c = f.read().strip()
+                if re.match(r'^#[0-9a-fA-F]{6}$', c):
+                    acc = c
+        except Exception:
+            pass
+    if not acc and os.path.exists(HYPR_CONF):
+        try:
+            with open(HYPR_CONF) as f:
+                m = re.search(r'active_border\s*=\s*"rgba\(([0-9a-fA-F]{6})', f.read())
+                if m:
+                    acc = f"#{m.group(1)}"
+        except Exception:
+            pass
+    return acc or "#adb8e6"
+
+def get_wallpaper():
+    if os.path.exists(HYPRPAPER_CONF):
+        try:
+            with open(HYPRPAPER_CONF) as f:
+                for line in f:
+                    line = line.strip()
+                    if line.startswith("path ="):
+                        p = line.split("=", 1)[1].strip()
+                        if os.path.isfile(p):
+                            return p
+        except Exception:
+            pass
+    return "/home/wassim/Imágenes/Wallpapers/wallhaven-jevz8y.png"
+
+def hex_to_rgb(h):
+    h = h.lstrip('#')
+    return tuple(int(h[i:i+2], 16) for i in (0, 2, 4))
+
+def rgb_to_hex(r, g, b):
+    return f"#{int(r):02x}{int(g):02x}{int(b):02x}"
+
+def format_css(mod_colors, accent_hex):
+    # Generates colors.css
+    lines = [
+        "/* Waybar Dynamic Modular Color System */",
+        f"@define-color accent {accent_hex};",
+        f"@define-color window-title {accent_hex};",
+        "@define-color text-main #eceff4;",
+        "@define-color text-dim #d8dee9;",
+        "@define-color bar-bg transparent;",
+        "@define-color bar-border transparent;",
+        ""
+    ]
+
+    for mod, hex_c in mod_colors.items():
+        r, g, b = hex_to_rgb(hex_c)
+        lines.append(f"@define-color {mod}-color {hex_c};")
+        lines.append(f"@define-color {mod}-bg rgba({r}, {g}, {b}, 0.18);")
+        lines.append(f"@define-color {mod}-border rgba({r}, {g}, {b}, 0.35);")
+        lines.append("")
+
+    return "\n".join(lines)
+
+def reload_waybar():
+    subprocess.run(["killall", "-SIGUSR2", "waybar"], stderr=subprocess.DEVNULL)
+
+def save_mode(mode_name):
+    try:
+        with open(STATE_FILE, "w") as f:
+            f.write(mode_name.strip() + "\n")
+    except Exception:
+        pass
+
+def mode_accent(accent_hex=None):
+    if not accent_hex:
+        accent_hex = get_accent()
+    if not accent_hex.startswith("#"):
+        accent_hex = f"#{accent_hex}"
+
+    # Workspaces, Title, Date/Clock, RPM, Brightness, and WiFi/BT match accent
+    mod_colors = {
+        "ws": accent_hex,
+        "window": accent_hex,
+        "clock": accent_hex,
+        "cpu": "#81a1c1",
+        "temp": "#d08770",
+        "fan": accent_hex,
+        "ram": "#b48ead",
+        "power": "#ebcb8b",
+        "brightness": accent_hex,
+        "volume": "#a3be8c",
+        "battery": "#8fbcbb",
+        "tray": accent_hex,
+        "wifi": accent_hex,
+    }
+
+    css = format_css(mod_colors, accent_hex)
+    with open(COLORS_FILE, "w") as f:
+        f.write(css)
+    reload_waybar()
+    save_mode("accent")
+    print(f"✔ Navbar colors applied: Workspaces, Title, Date, RPM, Brightness & WiFi match accent ({accent_hex})")
+
+def mode_monochrome(accent_hex=None):
+    if not accent_hex:
+        accent_hex = get_accent()
+    if not accent_hex.startswith("#"):
+        accent_hex = f"#{accent_hex}"
+
+    # Every module gets the exact same accent color
+    mod_colors = {
+        "ws": accent_hex,
+        "window": accent_hex,
+        "clock": accent_hex,
+        "cpu": accent_hex,
+        "temp": accent_hex,
+        "fan": accent_hex,
+        "ram": accent_hex,
+        "power": accent_hex,
+        "brightness": accent_hex,
+        "volume": accent_hex,
+        "battery": accent_hex,
+        "tray": accent_hex,
+        "wifi": accent_hex,
+    }
+
+    css = format_css(mod_colors, accent_hex)
+    with open(COLORS_FILE, "w") as f:
+        f.write(css)
+    reload_waybar()
+    save_mode("monochrome")
+    print(f"✔ Navbar monochrome mode enabled: all modules set to accent ({accent_hex})")
+
+def mode_normal():
+    accent_hex = get_accent()
+    # Classic Candy Multicolor
+    mod_colors = {
+        "ws": accent_hex,
+        "window": accent_hex,
+        "clock": accent_hex,
+        "cpu": "#81a1c1",
+        "temp": "#d08770",
+        "fan": "#d8dee9",
+        "ram": "#b48ead",
+        "power": "#ebcb8b",
+        "brightness": "#ebcb8b",
+        "volume": "#a3be8c",
+        "battery": "#8fbcbb",
+        "tray": "#d8dee9",
+        "wifi": "#88c0d0",
+    }
+
+    css = format_css(mod_colors, accent_hex)
+    with open(COLORS_FILE, "w") as f:
+        f.write(css)
+    reload_waybar()
+    save_mode("normal")
+    print("✔ Navbar colors restored to classic candy pastel defaults")
+
+def mode_adaptive(wp_path=None):
+    if not wp_path:
+        wp_path = get_wallpaper()
+    if not os.path.isfile(wp_path):
+        print(f"✘ Wallpaper not found: {wp_path}")
+        return 1
+
+    accent_hex = get_accent()
+
+    try:
+        im = Image.open(wp_path).convert("RGB")
+    except Exception as e:
+        print(f"✘ Error reading wallpaper: {e}")
+        return 1
+
+    width, height = im.size
+    top_area = im.crop((0, 0, width, min(80, height)))
+    bg_sample = top_area.resize((1, 1)).getpixel((0, 0))
+    bg_lum = 0.2126 * (bg_sample[0]/255.0) + 0.7152 * (bg_sample[1]/255.0) + 0.0722 * (bg_sample[2]/255.0)
+
+    warnings.filterwarnings("ignore")
+    small = im.resize((160, 160))
+    pixels = list(small.getdata())
+    hues = {}
+    for r, g, b in pixels:
+        h, s, v = colorsys.rgb_to_hsv(r/255.0, g/255.0, b/255.0)
+        if s > 0.10 and v > 0.12:
+            bucket = int(h * 12)
+            if bucket not in hues:
+                hues[bucket] = []
+            hues[bucket].append((r, g, b))
+
+    sorted_buckets = sorted(hues.keys(), key=lambda k: len(hues[k]), reverse=True)
+
+    hue_list = []
+    for b in sorted_buckets:
+        pix = hues[b]
+        ar = sum(p[0] for p in pix) // len(pix)
+        ag = sum(p[1] for p in pix) // len(pix)
+        ab = sum(p[2] for p in pix) // len(pix)
+        hue_list.append((ar, ag, ab))
+
+    modules = ["ws", "window", "clock", "cpu", "temp", "fan", "ram", "power", "brightness", "volume", "battery", "tray", "wifi"]
+
+    while len(hue_list) < len(modules):
+        ref = hue_list[len(hue_list) % max(1, len(sorted_buckets))] if hue_list else (173, 184, 230)
+        r, g, b = [x/255.0 for x in ref]
+        h, s, v = colorsys.rgb_to_hsv(r, g, b)
+        h = (h + 0.28) % 1.0
+        nr, ng, nb = colorsys.hsv_to_rgb(h, s, v)
+        hue_list.append((int(nr*255), int(ng*255), int(nb*255)))
+
+    def make_high_contrast(rgb_col):
+        r, g, b = [x/255.0 for x in rgb_col]
+        h, s, v = colorsys.rgb_to_hsv(r, g, b)
+        s = max(0.40, min(s, 0.70))
+        if bg_lum < 0.5:
+            v = 0.92
+            if s < 0.25:
+                s = 0.45
+        else:
+            v = 0.30
+            s = 0.85
+        nr, ng, nb = colorsys.hsv_to_rgb(h, s, v)
+        return rgb_to_hex(nr * 255, ng * 255, nb * 255)
+
+    mod_colors = {}
+    for i, mod in enumerate(modules):
+        mod_colors[mod] = make_high_contrast(hue_list[i])
+
+    css = format_css(mod_colors, accent_hex)
+    with open(COLORS_FILE, "w") as f:
+        f.write(css)
+    reload_waybar()
+    save_mode("adaptive")
+    print("✔ Navbar adaptive palette applied: colors auto-detected from wallpaper with high contrast")
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "accent"
+    arg = sys.argv[2] if len(sys.argv) > 2 else None
+
+    if cmd in ("accent", "apply-accent", "rpm"):
+        mode_accent(arg)
+    elif cmd in ("monochrome", "mono", "same", "single"):
+        mode_monochrome(arg)
+    elif cmd in ("normal", "reset", "candy", "default"):
+        mode_normal()
+    elif cmd in ("adaptive", "auto", "wallpaper", "detect"):
+        mode_adaptive(arg)
+    elif cmd == "current":
+        mode = "accent"
+        if os.path.exists(STATE_FILE):
+            with open(STATE_FILE) as f:
+                mode = f.read().strip()
+        print(mode)
+    else:
+        print("Usage: waybar-colors [accent|monochrome|normal|adaptive] [hex/path]")

@@ -1,0 +1,121 @@
+configuration {
+    modi: "drun,run";
+    font: "JetBrainsMono Nerd Font 12";
+    show-icons: false;
+    display-drun: "";
+    display-run: "";
+    drun-display-format: "{name}";
+}
+
+* {
+    fg: #eceff4;
+    fg-dim: #9aa5b8;
+    accent: #c25afe;
+    bg-window: rgba(15, 7, 20, 0.75);
+    bg-input: rgba(255, 255, 255, 0.05);
+    bg-selected: rgba(194, 90, 254, 0.25);
+    border-color-window: @accent;
+
+    background-color: transparent;
+    text-color: @fg;
+    margin: 0;
+    padding: 0;
+    spacing: 0;
+}
+
+window {
+    width: 520px;
+    spacing: 0px;
+    padding: 16px;
+    border: 2px;
+    border-color: @accent;
+    border-radius: 12px;
+    background-color: @bg-window;
+}
+
+mainbox {
+    spacing: 12px;
+    background-color: transparent;
+    children: [ inputbar, listview ];
+}
+
+inputbar {
+    spacing: 10px;
+    padding: 10px 14px;
+    border: 1px;
+    border-color: rgba(255, 255, 255, 0.08);
+    background-color: @bg-input;
+    border-radius: 10px;
+    children: [ prompt, entry ];
+}
+
+prompt {
+    text-color: @accent;
+    padding: 0 6px 0 0;
+    vertical-align: 0.5;
+}
+
+entry {
+    placeholder: "Search apps...";
+    placeholder-color: #616e88;
+    text-color: @fg;
+    vertical-align: 0.5;
+}
+
+listview {
+    lines: 7;
+    columns: 1;
+    fixed-height: true;
+    spacing: 4px;
+    scrollbar: false;
+    background-color: transparent;
+}
+
+element {
+    padding: 8px 12px;
+    background-color: transparent;
+    text-color: @fg-dim;
+    border-radius: 8px;
+}
+
+element normal.normal,
+element alternate.normal {
+    background-color: transparent;
+    text-color: @fg-dim;
+}
+
+element normal.active,
+element alternate.active {
+    background-color: transparent;
+    text-color: @accent;
+}
+
+element normal.urgent,
+element alternate.urgent {
+    background-color: rgba(191, 97, 106, 0.15);
+    text-color: #bf616a;
+}
+
+element selected.normal,
+element selected.active {
+    background-color: @bg-selected;
+    border: 1px;
+    border-color: @accent;
+    text-color: #ffffff;
+}
+
+element selected.urgent {
+    background-color: rgba(191, 97, 106, 0.35);
+    text-color: #ffffff;
+}
+
+element-text {
+    background-color: transparent;
+    text-color: inherit;
+    vertical-align: 0.5;
+}
+
+element-text selected {
+    background-color: transparent;
+    text-color: #ffffff;
+}

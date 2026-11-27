@@ -1,0 +1,3200 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Theme & Rice Customizer for Hyprland + Waybar
+# Allows instant interactive customization or direct CLI commands
+# ==============================================================================
+
+HYPR_CONF="$HOME/.config/hypr/hyprland.lua"
+HYPRPAPER_CONF="$HOME/.config/hypr/hyprpaper.conf"
+HYPRLOCK_CONF="$HOME/.config/hypr/hyprlock.conf"
+WAYBAR_COLORS="$HOME/.config/waybar/colors.css"
+WAYBAR_CONF="$HOME/.config/waybar/config.jsonc"
+WAYBAR_STYLE="$HOME/.config/waybar/style.css"
+WAYBAR_THEMES_DIR="$HOME/.config/waybar/themes"
+WAYBAR_THEME_FILE="$HOME/.config/waybar_theme"
+WAYBAR_POS_FILE="$HOME/.config/waybar_position"
+
+SDDM_CONF="/etc/sddm.conf"
+SDDM_DROPIN="/etc/sddm.conf.d/theme.conf"
+SDDM_THEMES_DIR="/usr/share/sddm/themes"
+SDDM_THEME_FILE="$HOME/.config/sddm_theme"
+SDDM_VARIANT_FILE="$HOME/.config/sddm_variant"
+SDDM_WALLPAPER_FILE="$HOME/.config/sddm_wallpaper"
+STARSHIP_CONF="$HOME/.config/starship.toml"
+MODE_FILE="$HOME/.config/theme_mode"
+APP_BG_FILE="$HOME/.config/app_bg_color"
+ACCENT_FILE="$HOME/.config/theme_accent_color"
+GTK3_CONF="$HOME/.config/gtk-3.0/gtk.css"
+GTK4_CONF="$HOME/.config/gtk-4.0/gtk.css"
+WEZTERM_COLORS="$HOME/.config/wezterm/hash/colors.lua"
+KITTY_CONF="$HOME/.config/kitty/nord-dark.conf"
+ROFI_MODERN="$HOME/.config/rofi/modern.rasi"
+DUNST_CONF="$HOME/.config/dunst/dunstrc"
+
+# Colors for terminal output
+CYAN='\033[0;36m'
+BLUE='\033[0;34m'
+GREEN='\033[0;32m'
+YELLOW='\033[0;33m'
+RED='\033[0;31m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m'
+
+LAST_MSG=""
+
+# ------------------------------------------------------------------------------
+# 1. CORE FUNCTIONS
+# ------------------------------------------------------------------------------
+
+set_wallpaper() {
+    local img="$1"
+
+    # Strip quotes and expand ~
+    img="${img%\"}"
+    img="${img#\"}"
+    img="${img%\'}"
+    img="${img#\'}"
+    eval img="$img"
+
+    if [ -z "$img" ] || [ ! -f "$img" ]; then
+        echo -e "${RED}✘ Error: Image file not found: '$img'${NC}"
+        return 1
+    fi
+
+    local abs_img
+    abs_img=$(realpath "$img")
+
+    # Update hyprpaper.conf
+    if [ -f "$HYPRPAPER_CONF" ]; then
+        sed -i -E "s|path = .*|path = $abs_img|g" "$HYPRPAPER_CONF"
+    fi
+
+    # Update hyprlock.conf
+    if [ -f "$HYPRLOCK_CONF" ]; then
+        sed -i -E "s|path = .*|path = $abs_img|g" "$HYPRLOCK_CONF"
+    fi
+
+    # Live reload hyprpaper
+    hyprctl hyprpaper wallpaper "eDP-1,$abs_img,cover" >/dev/null 2>&1 || true
+    systemctl --user restart hyprpaper.service >/dev/null 2>&1 || true
+
+    # Refresh adaptive navbar colors if active
+    local nav_mode
+    nav_mode=$(cat "$HOME/.config/navbar_color_mode" 2>/dev/null | tr -d '[:space:]')
+    if [ "$nav_mode" = "adaptive" ]; then
+        /home/wassim/.local/bin/waybar-colors adaptive "$abs_img" >/dev/null 2>&1
+    fi
+
+    echo -e "${GREEN}✔ Wallpaper updated to:${NC} $abs_img"
+}
+
+detect_wallpaper_color() {
+    local img="$1"
+    if [ -z "$img" ]; then
+        img=$(grep -m1 "path =" "$HYPRPAPER_CONF" 2>/dev/null | awk -F'=' '{print $2}' | xargs)
+    fi
+    if [ -n "$img" ] && [ -f "$img" ]; then
+        /home/wassim/.local/bin/wallpaper-color "$img" 2>/dev/null || echo "#88c0d0"
+    else
+        echo "#88c0d0"
+    fi
+}
+
+set_autocolor() {
+    local img="$1"
+    local hex
+    hex=$(detect_wallpaper_color "$img")
+    if [ -n "$hex" ]; then
+        set_color "$hex"
+        echo -e "${GREEN}✔ Auto-detected best accent color for wallpaper:${NC} ${CYAN}$hex${NC}"
+    else
+        echo -e "${RED}✘ Could not detect color from wallpaper.${NC}"
+    fi
+}
+
+get_current_accent() {
+    local acc=""
+    if [ -f "$ACCENT_FILE" ]; then
+        acc=$(cat "$ACCENT_FILE" 2>/dev/null | tr -d '[:space:]')
+    fi
+    if [ -z "$acc" ]; then
+        local raw
+        raw=$(grep -m1 -oP 'active_border\s*=\s*"rgba\(\K[0-9a-fA-F]{6}' "$HYPR_CONF" 2>/dev/null)
+        [ -n "$raw" ] && acc="#$raw"
+    fi
+    [[ "$acc" != \#* ]] && acc="#$acc"
+    if [[ ! "$acc" =~ ^#[0-9a-fA-F]{6}$ ]]; then
+        acc="#ef7289"
+    fi
+    echo "$acc"
+}
+
+get_current_app_bg() {
+    local bg=""
+    if [ -f "$APP_BG_FILE" ]; then
+        bg=$(cat "$APP_BG_FILE" 2>/dev/null | tr -d '[:space:]')
+    fi
+    if [ -z "$bg" ]; then
+        bg="#000000"
+    fi
+    [[ "$bg" != \#* ]] && bg="#$bg"
+    if [[ ! "$bg" =~ ^#[0-9a-fA-F]{6}$ ]]; then
+        bg="#000000"
+    fi
+    echo "$bg"
+}
+
+generate_gtk_css() {
+    local bg="$1"
+    local acc="$2"
+
+    [[ "$bg" != \#* ]] && bg="#$bg"
+    [[ "$acc" != \#* ]] && acc="#$acc"
+
+    local raw_acc="${acc#\#}"
+    local ar=$((16#${raw_acc:0:2}))
+    local ag=$((16#${raw_acc:2:2}))
+    local ab=$((16#${raw_acc:4:2}))
+
+    local raw_bg="${bg#\#}"
+    local br=$((16#${raw_bg:0:2}))
+    local b_g=$((16#${raw_bg:2:2}))
+    local bb=$((16#${raw_bg:4:2}))
+    local avg=$(( (br + b_g + bb) / 3 ))
+    local sbr sg bb_sidebar
+    if [ "$avg" -lt 25 ]; then
+        sbr=$(( br + 7 > 255 ? 255 : br + 7 ))
+        sg=$(( b_g + 7 > 255 ? 255 : b_g + 7 ))
+        bb_sidebar=$(( bb + 10 > 255 ? 255 : bb + 10 ))
+    else
+        sbr=$(( br * 90 / 100 ))
+        sg=$(( b_g * 90 / 100 ))
+        bb_sidebar=$(( bb * 90 / 100 ))
+    fi
+    local sidebar_bg
+    sidebar_bg=$(printf "#%02x%02x%02x" "$sbr" "$sg" "$bb_sidebar")
+
+    mkdir -p "$(dirname "$GTK3_CONF")" "$(dirname "$GTK4_CONF")"
+
+    cat << EOF > "$GTK3_CONF"
+/* ==========================================================================
+   GTK 3 & Nemo Custom Style
+   Background: $bg | Accent: $acc
+   ========================================================================== */
+
+/* Color definitions for Adwaita / GTK3 */
+@define-color window_bg_color $bg;
+@define-color window_fg_color #ffffff;
+@define-color view_bg_color $bg;
+@define-color view_fg_color #e5e9f0;
+@define-color headerbar_bg_color $bg;
+@define-color headerbar_backdrop_color $bg;
+@define-color sidebar_bg_color $sidebar_bg;
+@define-color sidebar_backdrop_color $sidebar_bg;
+@define-color card_bg_color $sidebar_bg;
+@define-color dialog_bg_color $sidebar_bg;
+@define-color popover_bg_color $sidebar_bg;
+@define-color theme_bg_color $bg;
+@define-color theme_base_color $bg;
+@define-color theme_unfocused_bg_color $bg;
+@define-color theme_unfocused_base_color $bg;
+
+/* Accent colors */
+@define-color accent_color $acc;
+@define-color accent_bg_color $acc;
+@define-color accent_fg_color #ffffff;
+@define-color selected_bg_color $acc;
+@define-color selected_fg_color #ffffff;
+@define-color theme_selected_bg_color $acc;
+@define-color theme_selected_fg_color #ffffff;
+
+/* Main Window Base */
+.nemo-window,
+.nemo-window notebook,
+.nemo-window paned,
+.nemo-window grid,
+.nemo-window-pane {
+    background-color: $bg;
+}
+
+/* Toolbar & Header */
+.nemo-window toolbar.horizontal.primary-toolbar,
+.nemo-window .primary-toolbar,
+.nemo-window toolbar,
+.nemo-window headerbar {
+    background-color: $bg;
+    background-image: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    box-shadow: none;
+}
+
+/* Breadcrumbs / pathbar styling */
+.nemo-window .path-bar button,
+.nemo-window toolbar.horizontal.primary-toolbar button {
+    background-image: none;
+    border: none;
+    border-radius: 6px;
+    color: #d8dee9;
+    transition: background 0.15s ease-in-out;
+}
+
+.nemo-window .path-bar button:hover,
+.nemo-window toolbar.horizontal.primary-toolbar button:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #ffffff;
+}
+
+.nemo-window .path-bar button:checked,
+.nemo-window toolbar.horizontal.primary-toolbar button:checked {
+    background-color: rgba($ar, $ag, $ab, 0.35);
+    color: #ffffff;
+}
+
+/* Subtle separator for sidebar */
+.nemo-window paned > separator {
+    background-color: rgba(255, 255, 255, 0.08);
+    min-width: 1px;
+}
+
+/* Sidebar (Documentos, Descargas, etc.) */
+.nemo-window .sidebar,
+.nemo-window .sidebar scrolledwindow,
+.nemo-window .sidebar viewport.frame,
+.nemo-window .sidebar scrolledwindow.frame.nemo-places-sidebar {
+    background-color: $sidebar_bg;
+    background-image: none;
+    border: none;
+}
+
+.nemo-window .sidebar .view,
+.nemo-window .sidebar iconview,
+.nemo-window .sidebar .iconview,
+.nemo-window .sidebar row,
+.nemo-window .places-treeview {
+    color: #c5cbd8;
+    background-color: transparent;
+    background-image: none;
+}
+
+.nemo-window .places-treeview .view.cell:hover,
+.nemo-window .places-treeview iconview.cell:hover,
+.nemo-window .places-treeview:hover,
+.nemo-window .sidebar treeview.view:hover,
+.nemo-window .sidebar row:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+    background-image: none;
+    border-radius: 6px;
+}
+
+.nemo-window .places-treeview .view.cell:selected,
+.nemo-window .places-treeview iconview.cell:selected,
+.nemo-window .places-treeview:selected,
+.nemo-window .sidebar treeview.view:selected,
+.nemo-window .sidebar treeview.view:selected:focus,
+.nemo-window .sidebar viewport.frame box.vertical treeview.view.places-treeview:selected,
+.nemo-window .sidebar row:selected {
+    background-color: $acc;
+    background-image: none;
+    color: #ffffff;
+    font-weight: bold;
+    border-radius: 6px;
+}
+
+.nemo-window .places-treeview:selected:backdrop,
+.nemo-window .places-treeview .view.cell:selected:backdrop,
+.nemo-window .sidebar treeview.view:selected:backdrop,
+.nemo-window .sidebar row:selected:backdrop {
+    background-color: rgba($ar, $ag, $ab, 0.60);
+    background-image: none;
+    color: #ffffff;
+    font-weight: bold;
+    border-radius: 6px;
+}
+
+/* Rubberband (selection box) */
+rubberband,
+.rubberband,
+.view.rubberband,
+.nemo-window rubberband,
+.nemo-window .rubberband,
+.nemo-window .view.rubberband,
+.nemo-window-pane rubberband,
+.nemo-window-pane .rubberband,
+.nemo-window-pane .view.rubberband,
+flowbox rubberband,
+treeview.view rubberband {
+    background-color: rgba($ar, $ag, $ab, 0.22);
+    border: 1px solid $acc;
+    border-radius: 2px;
+}
+
+/* Main File View */
+.nemo-window .view,
+.nemo-window iconview,
+.nemo-window treeview.view {
+    background-color: $bg;
+    color: #e5e9f0;
+}
+
+.nemo-window .view:selected,
+.nemo-window .view:selected:focus,
+.nemo-window iconview:selected,
+.nemo-window iconview:selected:focus,
+.nemo-window treeview.view:selected,
+.nemo-window treeview.view:selected:focus,
+.nemo-window .view text:selected,
+.nemo-window iconview text:selected,
+.nemo-window treeview text:selected,
+.nemo-window .nemo-canvas-item:selected,
+.nemo-window .nemo-canvas-item:selected:focus {
+    background-color: $acc;
+    background-image: none;
+    color: #ffffff;
+    border-radius: 4px;
+}
+
+.nemo-window .view:selected:backdrop,
+.nemo-window iconview:selected:backdrop,
+.nemo-window treeview.view:selected:backdrop,
+.nemo-window .nemo-canvas-item:selected:backdrop {
+    background-color: rgba($ar, $ag, $ab, 0.60);
+    background-image: none;
+    color: #ffffff;
+    border-radius: 4px;
+}
+
+.nemo-window .view:selected:hover,
+.nemo-window iconview:selected:hover,
+.nemo-window .nemo-canvas-item:selected:hover {
+    background-color: $acc;
+    opacity: 0.9;
+    color: #ffffff;
+}
+
+.nemo-window .view:hover:not(:selected),
+.nemo-window iconview:hover:not(:selected),
+.nemo-window .nemo-canvas-item:hover:not(:selected) {
+    background-color: rgba(255, 255, 255, 0.08);
+    border-radius: 4px;
+}
+
+.nemo-window statusbar {
+    background-color: $bg;
+    color: #a0a6b5;
+    border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+EOF
+
+    cat << EOF > "$GTK4_CONF"
+@define-color window_bg_color $bg;
+@define-color window_fg_color #ffffff;
+@define-color view_bg_color $bg;
+@define-color view_fg_color #e5e9f0;
+@define-color headerbar_bg_color $bg;
+@define-color headerbar_backdrop_color $bg;
+@define-color sidebar_bg_color $sidebar_bg;
+@define-color sidebar_backdrop_color $sidebar_bg;
+@define-color card_bg_color $sidebar_bg;
+
+@define-color accent_color $acc;
+@define-color accent_bg_color $acc;
+@define-color accent_fg_color #ffffff;
+@define-color selected_bg_color $acc;
+@define-color selected_fg_color #ffffff;
+
+window,
+.view,
+headerbar {
+    background-color: $bg;
+}
+EOF
+}
+
+set_app_bg() {
+    local hex="$1"
+
+    [[ "$hex" != \#* ]] && hex="#$hex"
+    local raw_hex="${hex#\#}"
+
+    if [[ ! "$raw_hex" =~ ^[0-9a-fA-F]{6}$ ]]; then
+        echo -e "${RED}✘ Error: Invalid hex color. Format must be 6 hex digits (e.g. #000000 or 1a1b26)${NC}"
+        return 1
+    fi
+
+    # 1. Save background preference
+    echo "$hex" > "$APP_BG_FILE"
+
+    # 2. Get active accent color
+    local acc
+    acc=$(get_current_accent)
+
+    # 3. Update Wezterm
+    if [ -f "$WEZTERM_COLORS" ]; then
+        sed -i -E "s/bg\s*=\s*\"#[0-9a-fA-F]{6}\"/bg = \"$hex\"/" "$WEZTERM_COLORS"
+        touch "$HOME/.config/wezterm/wezterm.lua" 2>/dev/null || true
+    fi
+
+    # 4. Update Kitty
+    if [ -f "$KITTY_CONF" ]; then
+        sed -i -E "s/^background\s+#[0-9a-fA-F]{6}/background $hex/" "$KITTY_CONF"
+        sed -i -E "s/^selection_foreground\s+#[0-9a-fA-F]{6}/selection_foreground $hex/" "$KITTY_CONF"
+        sed -i -E "s/^cursor_text_color\s+#[0-9a-fA-F]{6}/cursor_text_color $hex/" "$KITTY_CONF"
+        pkill -SIGUSR1 kitty 2>/dev/null || true
+    fi
+
+    # 5. Update GTK3 and GTK4
+    generate_gtk_css "$hex" "$acc"
+
+    # 6. Update Rofi frosted background matching system
+    if [ -f "$ROFI_MODERN" ]; then
+        local raw_b="${hex#\#}"
+        local b_r=$((16#${raw_b:0:2}))
+        local b_g=$((16#${raw_b:2:2}))
+        local b_b=$((16#${raw_b:4:2}))
+        sed -i -E "s/bg-window:\s*rgba\([0-9]+,\s*[0-9]+,\s*[0-9]+,\s*[0-9.]+\);/bg-window: rgba($b_r, $b_g, $b_b, 0.75);/" "$ROFI_MODERN" 2>/dev/null || true
+    fi
+
+    # 7. Live reload GTK theme
+    local cur_theme
+    cur_theme=$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null | tr -d "'")
+    if [ -n "$cur_theme" ]; then
+        gsettings set org.gnome.desktop.interface gtk-theme "Adwaita" 2>/dev/null || true
+        sleep 0.05
+        gsettings set org.gnome.desktop.interface gtk-theme "$cur_theme" 2>/dev/null || true
+    fi
+
+    echo -e "${GREEN}✔ App & Terminal background color set to:${NC} $hex"
+}
+
+set_color() {
+    local hex="$1"
+
+    # Ensure format #RRGGBB
+    [[ "$hex" != \#* ]] && hex="#$hex"
+    local raw_hex="${hex#\#}"
+
+    if [[ ! "$raw_hex" =~ ^[0-9a-fA-F]{6}$ ]]; then
+        echo -e "${RED}✘ Error: Invalid hex color. Format must be 6 hex digits (e.g. #88c0d0 or a3be8c)${NC}"
+        return 1
+    fi
+
+    # Save accent preference
+    echo "$hex" > "$ACCENT_FILE"
+
+    # 1. Update Hyprland window borders live
+    hyprctl eval "hl.config({ general = { col = { active_border = 'rgba(${raw_hex}ee)' } } })" >/dev/null 2>&1
+
+    # 2. Persist in hyprland.lua
+    if [ -f "$HYPR_CONF" ]; then
+        sed -i -E "s/^\s*active_border\s*=\s*.*/            active_border   = \"rgba(${raw_hex}ee)\",/" "$HYPR_CONF"
+    fi
+
+    # 3. Update Waybar dynamic colors based on active mode
+    local nav_mode="accent"
+    [ -f "$HOME/.config/navbar_color_mode" ] && nav_mode=$(cat "$HOME/.config/navbar_color_mode" 2>/dev/null | tr -d '[:space:]')
+    if [ "$nav_mode" = "monochrome" ]; then
+        /home/wassim/.local/bin/waybar-colors monochrome "$hex" >/dev/null 2>&1
+    elif [ "$nav_mode" = "adaptive" ]; then
+        /home/wassim/.local/bin/waybar-colors adaptive >/dev/null 2>&1
+    elif [ "$nav_mode" = "normal" ]; then
+        /home/wassim/.local/bin/waybar-colors normal >/dev/null 2>&1
+    else
+        /home/wassim/.local/bin/waybar-colors accent "$hex" >/dev/null 2>&1
+    fi
+
+    # 4. Update Starship prompt user style
+    if [ -f "$STARSHIP_CONF" ]; then
+        sed -i -E "s/style_user\s*=\s*\".*\"/style_user = \"bold $hex\"/" "$STARSHIP_CONF" 2>/dev/null || true
+    fi
+
+    # 5. Update Hyprlock color
+    local r=$((16#${raw_hex:0:2}))
+    local g=$((16#${raw_hex:2:2}))
+    local b=$((16#${raw_hex:4:2}))
+    if [ -f "$HYPRLOCK_CONF" ]; then
+        sed -i -E "s/color = rgba\([0-9]+,\s*[0-9]+,\s*[0-9]+,\s*0\.9\)/color = rgba($r, $g, $b, 0.9)/g" "$HYPRLOCK_CONF" 2>/dev/null || true
+        sed -i -E "s/outer_color = .*/outer_color = rgba($r, $g, $b, 0.85)/" "$HYPRLOCK_CONF" 2>/dev/null || true
+    fi
+
+    # 6. Update Rofi Modern accent
+    if [ -f "$ROFI_MODERN" ]; then
+        sed -i -E "s/accent:\s*#[0-9a-fA-F]{6};/accent: $hex;/" "$ROFI_MODERN" 2>/dev/null || true
+        sed -i -E "s/bg-selected:\s*rgba\([0-9]+,\s*[0-9]+,\s*[0-9]+,\s*[0-9.]+\);/bg-selected: rgba($r, $g, $b, 0.25);/" "$ROFI_MODERN" 2>/dev/null || true
+        sed -i -E "s/border-color-window:\s*rgba\([0-9]+,\s*[0-9]+,\s*[0-9]+,\s*[0-9.]+\);/border-color-window: rgba($r, $g, $b, 0.40);/" "$ROFI_MODERN" 2>/dev/null || true
+    fi
+
+    # 7. Update Dunst notification frame
+    if [ -f "$DUNST_CONF" ]; then
+        sed -i -E "30s/frame_color = \"#[0-9a-fA-F]{6}\"/frame_color = \"$hex\"/" "$DUNST_CONF" 2>/dev/null || true
+        sed -i -E "41s/frame_color = \"#[0-9a-fA-F]{6}\"/frame_color = \"$hex\"/" "$DUNST_CONF" 2>/dev/null || true
+    fi
+
+    # 8. Update Kitty selection background & URL color
+    if [ -f "$KITTY_CONF" ]; then
+        sed -i -E "s/^selection_background\s+#[0-9a-fA-F]{6}/selection_background $hex/" "$KITTY_CONF" 2>/dev/null || true
+        sed -i -E "s/^url_color\s+#[0-9a-fA-F]{6}/url_color $hex/" "$KITTY_CONF" 2>/dev/null || true
+        pkill -SIGUSR1 kitty 2>/dev/null || true
+    fi
+
+    # 9. Update GTK3 and GTK4 with current app bg and new accent
+    local cur_bg
+    cur_bg=$(get_current_app_bg)
+    generate_gtk_css "$cur_bg" "$hex"
+
+    local cur_theme
+    cur_theme=$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null | tr -d "'")
+    if [ -n "$cur_theme" ]; then
+        gsettings set org.gnome.desktop.interface gtk-theme "Adwaita" 2>/dev/null || true
+        sleep 0.05
+        gsettings set org.gnome.desktop.interface gtk-theme "$cur_theme" 2>/dev/null || true
+    fi
+
+    echo -e "${GREEN}✔ Accent color set to:${NC} $hex"
+}
+
+set_blur() {
+    local size="$1"
+    size="${size:-6}"
+
+    if ! [[ "$size" =~ ^[0-9]+$ ]]; then
+        echo -e "${RED}✘ Error: Blur size must be an integer (e.g. 0 to disable, or 1-15)${NC}"
+        return 1
+    fi
+
+    if [ "$size" -eq 0 ]; then
+        hyprctl eval "hl.config({ decoration = { blur = { enabled = false } } })" >/dev/null 2>&1
+        sed -i -E '/blur\s*=\s*\{/,/\}/ s/enabled\s*=\s*(true|false)/enabled = false/' "$HYPR_CONF"
+        echo -e "${GREEN}✔ Window blur disabled (size = 0)${NC}"
+    else
+        local passes=2
+        [ "$size" -ge 7 ] && passes=3
+        hyprctl eval "hl.config({ decoration = { blur = { enabled = true, size = $size, passes = $passes } } })" >/dev/null 2>&1
+        sed -i -E '/blur\s*=\s*\{/,/\}/ s/enabled\s*=\s*(true|false)/enabled = true/' "$HYPR_CONF"
+        sed -i -E '/blur\s*=\s*\{/,/\}/ s/size\s*=\s*[0-9]+/size = '$size'/' "$HYPR_CONF"
+        sed -i -E '/blur\s*=\s*\{/,/\}/ s/passes\s*=\s*[0-9]+/passes = '$passes'/' "$HYPR_CONF"
+        echo -e "${GREEN}✔ Window blur set to:${NC} size $size (passes: $passes)"
+    fi
+}
+
+set_opacity() {
+    local val="$1"
+
+    # Convert percentage (e.g. 85) to decimal (0.85)
+    if awk "BEGIN {exit !($val > 1.0)}" 2>/dev/null; then
+        val=$(awk "BEGIN {printf \"%.2f\", $val / 100}")
+    fi
+
+    # Calculate inactive window opacity (slightly lower)
+    local inact
+    inact=$(awk "BEGIN {
+        v = $val - 0.07;
+        if (v < 0.50) v = 0.50;
+        if ($val >= 1.0) v = 0.94;
+        printf \"%.2f\", v
+    }")
+
+    hyprctl eval "hl.config({ decoration = { active_opacity = $val, inactive_opacity = $inact } })" >/dev/null 2>&1
+    sed -i -E "s/active_opacity\s*=\s*[0-9.]+/active_opacity = $val/" "$HYPR_CONF"
+    sed -i -E "s/inactive_opacity\s*=\s*[0-9.]+/inactive_opacity = $inact/" "$HYPR_CONF"
+
+    echo -e "${GREEN}✔ Window opacity set to:${NC} $val (inactive: $inact)"
+}
+
+set_shadow() {
+    local range="$1"
+    local power="${2:-3}"
+    range="${range:-12}"
+
+    if [ "$range" -eq 0 ]; then
+        hyprctl eval "hl.config({ decoration = { shadow = { enabled = false } } })" >/dev/null 2>&1
+        sed -i -E '/shadow\s*=\s*\{/,/\}/ s/enabled\s*=\s*(true|false)/enabled      = false/' "$HYPR_CONF"
+        echo -e "${GREEN}✔ Window shadows disabled${NC}"
+    else
+        hyprctl eval "hl.config({ decoration = { shadow = { enabled = true, range = $range, render_power = $power } } })" >/dev/null 2>&1
+        sed -i -E '/shadow\s*=\s*\{/,/\}/ s/enabled\s*=\s*(true|false)/enabled      = true/' "$HYPR_CONF"
+        sed -i -E '/shadow\s*=\s*\{/,/\}/ s/range\s*=\s*[0-9]+/range        = '$range'/' "$HYPR_CONF"
+        sed -i -E '/shadow\s*=\s*\{/,/\}/ s/render_power\s*=\s*[0-9]+/render_power = '$power'/' "$HYPR_CONF"
+        echo -e "${GREEN}✔ Window shadow set to:${NC} range $range (power: $power)"
+    fi
+}
+
+set_shadow_color() {
+    local hex="$1"
+
+    # Ensure format #RRGGBB
+    [[ "$hex" != \#* ]] && hex="#$hex"
+    local raw_hex="${hex#\#}"
+
+    if [[ ! "$raw_hex" =~ ^[0-9a-fA-F]{6}$ ]]; then
+        echo -e "${RED}✘ Error: Invalid hex color. Format must be 6 hex digits (e.g. #2e3440 or 000000)${NC}"
+        return 1
+    fi
+
+    hyprctl eval "hl.config({ decoration = { shadow = { color = 'rgba(${raw_hex}ee)' } } })" >/dev/null 2>&1
+    if [ -f "$HYPR_CONF" ]; then
+        sed -i -E '/shadow\s*=\s*\{/,/\}/ s/color\s*=\s*.*/color        = "rgba('${raw_hex}'ee)",/' "$HYPR_CONF"
+    fi
+
+    echo -e "${GREEN}✔ Window shadow color set to:${NC} $hex"
+}
+
+set_radius() {
+    local val="$1"
+    val="${val:-8}"
+
+    if ! [[ "$val" =~ ^[0-9]+$ ]]; then
+        echo -e "${RED}✘ Error: Radius must be a non-negative integer (e.g. 0 to disable, or 4-30)${NC}"
+        return 1
+    fi
+
+    # Live apply to Hyprland
+    hyprctl eval "hl.config({ decoration = { rounding = $val } })" >/dev/null 2>&1
+
+    # Persist in hyprland.lua
+    if [ -f "$HYPR_CONF" ]; then
+        sed -i -E "s/^\s*rounding\s*=\s*[0-9]+,/        rounding       = $val,/" "$HYPR_CONF"
+    fi
+
+    # Update Rofi window border radius
+    if [ -f "$ROFI_MODERN" ]; then
+        sed -i -E "s/border-radius:\s*[0-9]+px;/border-radius: ${val}px;/" "$ROFI_MODERN" 2>/dev/null || true
+    fi
+
+    echo -e "${GREEN}✔ Window corner radius set to:${NC} ${val}px"
+}
+
+set_animation() {
+    local effect="$1"
+    local speed="$2"
+
+    local current_effect current_speed
+    current_effect=$(cat "$HOME/.config/animation_preset" 2>/dev/null || echo "smooth")
+    current_speed=$(cat "$HOME/.config/animation_speed" 2>/dev/null || echo "5")
+
+    effect="${effect:-$current_effect}"
+    speed="${speed:-$current_speed}"
+
+    # Validate speed
+    if ! [[ "$speed" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+        speed="5"
+    fi
+
+    echo "$effect" > "$HOME/.config/animation_preset"
+    echo "$speed" > "$HOME/.config/animation_speed"
+
+    if [ "$effect" = "disabled" ] || [ "$effect" = "off" ] || [ "$effect" = "none" ]; then
+        hyprctl eval "hl.config({ animations = { enabled = false } })" >/dev/null 2>&1
+        sed -i -E '/animations\s*=\s*\{/,/\}/ s/enabled\s*=\s*(true|false)/enabled = false/' "$HYPR_CONF"
+        echo -e "${GREEN}✔ Animations disabled (instant 0ms mode)${NC}"
+        return 0
+    fi
+
+    # Ensure animations enabled in Hyprland
+    hyprctl eval "hl.config({ animations = { enabled = true } })" >/dev/null 2>&1
+    sed -i -E '/animations\s*=\s*\{/,/\}/ s/enabled\s*=\s*(true|false)/enabled = true/' "$HYPR_CONF"
+
+    local bezier="smooth"
+    local win_in_style="popin 80%"
+    local win_out_style="popin 80%"
+    local out_speed
+    out_speed=$(awk "BEGIN {s=$speed*0.8; if (s<1.2) s=1.2; printf \"%.1f\", s}")
+
+    case "$effect" in
+        "bouncy"|"spring")
+            bezier="bouncy"
+            win_in_style="popin 75%"
+            win_out_style="popin 80%"
+            ;;
+        "jelly"|"elastic")
+            bezier="jelly"
+            win_in_style="popin 65%"
+            win_out_style="popin 80%"
+            ;;
+        "slide"|"glide")
+            bezier="smooth"
+            win_in_style="slide"
+            win_out_style="slide"
+            ;;
+        "snappy"|"fast")
+            bezier="snappy"
+            win_in_style="popin 88%"
+            win_out_style="popin 88%"
+            ;;
+        *)
+            effect="smooth"
+            bezier="smooth"
+            win_in_style="popin 80%"
+            win_out_style="popin 80%"
+            ;;
+    esac
+
+    # Live apply via hyprctl eval
+    hyprctl eval "
+hl.animation({ leaf = 'global',     enabled = true, speed = $speed,   bezier = '$bezier' })
+hl.animation({ leaf = 'windows',    enabled = true, speed = $speed,   bezier = '$bezier' })
+hl.animation({ leaf = 'windowsIn',  enabled = true, speed = $speed,   bezier = '$bezier', style = '$win_in_style' })
+hl.animation({ leaf = 'windowsOut', enabled = true, speed = $out_speed, bezier = '$bezier', style = '$win_out_style' })
+hl.animation({ leaf = 'windowsMove',enabled = true, speed = $speed,   bezier = '$bezier' })
+hl.animation({ leaf = 'border',     enabled = true, speed = $out_speed, bezier = '$bezier' })
+hl.animation({ leaf = 'fade',       enabled = true, speed = $out_speed, bezier = '$bezier' })
+hl.animation({ leaf = 'workspaces', enabled = true, speed = $speed,   bezier = '$bezier', style = 'slide' })
+" >/dev/null 2>&1
+
+    # Persist in hyprland.lua
+    if grep -q "ANIMATION_SETTINGS_START" "$HYPR_CONF"; then
+        python3 -c "
+with open('$HYPR_CONF', 'r') as f:
+    content = f.read()
+import re
+new_b = '''-- ANIMATION_SETTINGS_START
+hl.animation({ leaf = \"global\",     enabled = true, speed = $speed,   bezier = \"$bezier\" })
+hl.animation({ leaf = \"windows\",    enabled = true, speed = $speed,   bezier = \"$bezier\" })
+hl.animation({ leaf = \"windowsIn\",  enabled = true, speed = $speed,   bezier = \"$bezier\", style = \"$win_in_style\" })
+hl.animation({ leaf = \"windowsOut\", enabled = true, speed = $out_speed, bezier = \"$bezier\", style = \"$win_out_style\" })
+hl.animation({ leaf = \"windowsMove\",enabled = true, speed = $speed,   bezier = \"$bezier\" })
+hl.animation({ leaf = \"border\",     enabled = true, speed = $out_speed, bezier = \"$bezier\" })
+hl.animation({ leaf = \"fade\",       enabled = true, speed = $out_speed, bezier = \"$bezier\" })
+hl.animation({ leaf = \"workspaces\", enabled = true, speed = $speed,   bezier = \"$bezier\", style = \"slide\" })
+-- ANIMATION_SETTINGS_END'''
+content = re.sub(r'-- ANIMATION_SETTINGS_START.*?-- ANIMATION_SETTINGS_END', new_b, content, flags=re.DOTALL)
+with open('$HYPR_CONF', 'w') as f:
+    f.write(content)
+" 2>/dev/null || true
+    fi
+
+    local ms_label
+    ms_label=$(awk "BEGIN {printf \"%dms\", $speed * 100}")
+    echo -e "${GREEN}✔ Window animation set to:${NC} $effect (speed: $speed / $ms_label)"
+}
+
+set_navbar_theme() {
+    local tname="$1"
+    local css_file="$WAYBAR_THEMES_DIR/${tname}.css"
+
+    if [ ! -f "$css_file" ]; then
+        echo -e "${RED}✘ Error: Navbar theme '$tname' not found in $WAYBAR_THEMES_DIR${NC}"
+        return 1
+    fi
+
+    cp "$css_file" "$WAYBAR_STYLE"
+
+    # Adjust margins for connected panel vs floating
+    if [ "$tname" = "connected-panel" ]; then
+        sed -i -E 's/"margin-top":\s*[0-9]+/"margin-top": 0/' "$WAYBAR_CONF" 2>/dev/null || true
+        sed -i -E 's/"margin-left":\s*[0-9]+/"margin-left": 0/' "$WAYBAR_CONF" 2>/dev/null || true
+        sed -i -E 's/"margin-right":\s*[0-9]+/"margin-right": 0/' "$WAYBAR_CONF" 2>/dev/null || true
+    else
+        local pos
+        pos=$(grep -m1 -oP '"position":\s*"\K[^"]+' "$WAYBAR_CONF" 2>/dev/null || echo "top")
+        if [ "$pos" = "bottom" ]; then
+            sed -i -E 's/"margin-bottom":\s*[0-9]+/"margin-bottom": 6/' "$WAYBAR_CONF" 2>/dev/null || true
+        else
+            sed -i -E 's/"margin-top":\s*[0-9]+/"margin-top": 6/' "$WAYBAR_CONF" 2>/dev/null || true
+        fi
+        sed -i -E 's/"margin-left":\s*[0-9]+/"margin-left": 10/' "$WAYBAR_CONF" 2>/dev/null || true
+        sed -i -E 's/"margin-right":\s*[0-9]+/"margin-right": 10/' "$WAYBAR_CONF" 2>/dev/null || true
+    fi
+
+    echo "$tname" > "$WAYBAR_THEME_FILE"
+
+    # Live reload waybar
+    killall -SIGUSR2 waybar 2>/dev/null || true
+
+    echo -e "${GREEN}✔ Navbar theme set to:${NC} $tname"
+}
+
+set_navbar_position() {
+    local pos="$1"
+    pos=$(echo "$pos" | tr '[:upper:]' '[:lower:]')
+
+    if [ "$pos" != "top" ] && [ "$pos" != "bottom" ]; then
+        echo -e "${RED}✘ Error: Position must be 'top' or 'bottom'${NC}"
+        return 1
+    fi
+
+    sed -i -E 's/"position":\s*"[^"]+"/"position": "'"$pos"'"/' "$WAYBAR_CONF"
+    if [ "$pos" = "bottom" ]; then
+        sed -i -E 's/"margin-top":\s*[0-9]+/"margin-bottom": 6/' "$WAYBAR_CONF" 2>/dev/null || true
+    else
+        sed -i -E 's/"margin-bottom":\s*[0-9]+/"margin-top": 6/' "$WAYBAR_CONF" 2>/dev/null || true
+    fi
+
+    echo "$pos" > "$WAYBAR_POS_FILE"
+
+    # Full restart needed for position
+    killall waybar 2>/dev/null || true
+    sleep 0.2
+    hyprctl eval 'hl.exec_cmd("waybar")' >/dev/null 2>&1
+
+    echo -e "${GREEN}✔ Navbar position set to:${NC} $pos"
+}
+
+set_navbar_height() {
+    local h="$1"
+    if ! [[ "$h" =~ ^[0-9]+$ ]] || [ "$h" -lt 20 ] || [ "$h" -gt 80 ]; then
+        echo -e "${RED}✘ Error: Height must be an integer between 20 and 80${NC}"
+        return 1
+    fi
+
+    sed -i -E 's/"height":\s*[0-9]+/"height": '$h'/' "$WAYBAR_CONF"
+
+    killall waybar 2>/dev/null || true
+    sleep 0.2
+    hyprctl eval 'hl.exec_cmd("waybar")' >/dev/null 2>&1
+
+    echo -e "${GREEN}✔ Navbar height set to:${NC} ${h}px"
+}
+
+
+set_sddm_theme() {
+    local input="$1"
+    local variant="$2"
+
+    if [ -z "$input" ]; then
+        echo -e "${RED}✘ Error: Please specify an SDDM theme name or variant.${NC}"
+        return 1
+    fi
+
+    local target_theme=""
+    local target_variant=""
+
+    # Normalize name (lowercase, strip extra hyphens/spaces)
+    local norm
+    norm=$(echo "$input" | tr '[:upper:]' '[:lower:]' | tr '-' '_')
+
+    # Check if input matches an astronaut variant directly or a known base theme
+    case "$norm" in
+        cyberpunk)
+            target_theme="sddm-astronaut-theme"
+            target_variant="cyberpunk"
+            ;;
+        black_hole|blackhole)
+            target_theme="sddm-astronaut-theme"
+            target_variant="black_hole"
+            ;;
+        pixel_sakura|sakura|pixelsakura)
+            target_theme="sddm-astronaut-theme"
+            target_variant="pixel_sakura"
+            ;;
+        pixel_sakura_static|sakura_static)
+            target_theme="sddm-astronaut-theme"
+            target_variant="pixel_sakura_static"
+            ;;
+        hyprland_kath|kath)
+            target_theme="sddm-astronaut-theme"
+            target_variant="hyprland_kath"
+            ;;
+        jake_the_dog|jake|adventure)
+            target_theme="sddm-astronaut-theme"
+            target_variant="jake_the_dog"
+            ;;
+        japanese_aesthetic|japanese|japan)
+            target_theme="sddm-astronaut-theme"
+            target_variant="japanese_aesthetic"
+            ;;
+        post_apocalyptic_hacker|hacker|cyber)
+            target_theme="sddm-astronaut-theme"
+            target_variant="post-apocalyptic_hacker"
+            ;;
+        purple_leaves|leaves)
+            target_theme="sddm-astronaut-theme"
+            target_variant="purple_leaves"
+            ;;
+        astronaut|space)
+            target_theme="sddm-astronaut-theme"
+            target_variant="astronaut"
+            ;;
+        nebula)
+            target_theme="nebula"
+            target_variant=""
+            ;;
+        phantom_red|phantom-red|phantom)
+            target_theme="phantom-red"
+            target_variant=""
+            ;;
+        greenshift|green_shift)
+            target_theme="greenshift"
+            target_variant=""
+            ;;
+        orangeshift|orange_shift)
+            target_theme="orangeshift"
+            target_variant=""
+            ;;
+        golden_horizon|golden-horizon|golden)
+            target_theme="golden-horizon"
+            target_variant=""
+            ;;
+        midnight_current|midnight-current|midnight)
+            target_theme="midnight-current"
+            target_variant=""
+            ;;
+        simple_sddm_2|simple-sddm-2|simple|jakoolit)
+            target_theme="simple-sddm-2"
+            target_variant=""
+            ;;
+        ltmnight|ltm)
+            target_theme="ltmnight"
+            target_variant=""
+            ;;
+        arch|archlinux|archlinux_simple|arch_linux_simple|archlinux-simple)
+            target_theme="archlinux-simple"
+            target_variant=""
+            ;;
+        maldives)
+            target_theme="maldives"
+            target_variant=""
+            ;;
+        breeze)
+            target_theme="breeze"
+            target_variant=""
+            ;;
+        elarun)
+            target_theme="elarun"
+            target_variant=""
+            ;;
+        maya)
+            target_theme="maya"
+            target_variant=""
+            ;;
+        *)
+            if [ -d "$SDDM_THEMES_DIR/$input" ]; then
+                target_theme="$input"
+                target_variant="$variant"
+            elif [ -d "$SDDM_THEMES_DIR/sddm-$input-theme" ]; then
+                target_theme="sddm-$input-theme"
+                target_variant="$variant"
+            elif [ -f "$SDDM_THEMES_DIR/sddm-astronaut-theme/Themes/${input}.conf" ]; then
+                target_theme="sddm-astronaut-theme"
+                target_variant="$input"
+            elif [ -f "$SDDM_THEMES_DIR/sddm-astronaut-theme/Themes/${norm}.conf" ]; then
+                target_theme="sddm-astronaut-theme"
+                target_variant="$norm"
+            else
+                echo -e "${RED}✘ Error: SDDM theme '$input' not found in $SDDM_THEMES_DIR${NC}"
+                return 1
+            fi
+            ;;
+    esac
+
+    # If astronaut and target_variant is set, update metadata.desktop
+    if [ "$target_theme" = "sddm-astronaut-theme" ]; then
+        if [ -z "$target_variant" ] && [ -n "$variant" ]; then
+            target_variant="$variant"
+        elif [ -z "$target_variant" ]; then
+            target_variant="astronaut"
+        fi
+
+        if [ -f "$SDDM_THEMES_DIR/sddm-astronaut-theme/Themes/${target_variant}.conf" ]; then
+            sudo sed -i -E "s|^ConfigFile=.*|ConfigFile=Themes/${target_variant}.conf|" "$SDDM_THEMES_DIR/sddm-astronaut-theme/metadata.desktop"
+            if [ -f "$SDDM_THEMES_DIR/sddm-astronaut-theme/Previews/${target_variant}.png" ]; then
+                sudo sed -i -E "s|^Screenshot=.*|Screenshot=Previews/${target_variant}.png|" "$SDDM_THEMES_DIR/sddm-astronaut-theme/metadata.desktop"
+            fi
+            echo "$target_variant" > "$SDDM_VARIANT_FILE"
+        fi
+    else
+        rm -f "$SDDM_VARIANT_FILE" 2>/dev/null || true
+    fi
+
+    # Write /etc/sddm.conf.d/theme.conf
+    sudo sh -c "cat << 'EOF' > $SDDM_DROPIN
+[Theme]
+Current=$target_theme
+EOF"
+    sudo sed -i -E "s/^\s*Current=.*/Current=$target_theme/" "$SDDM_CONF" 2>/dev/null || true
+
+    echo "$target_theme" > "$SDDM_THEME_FILE"
+    echo -e "${GREEN}✔ SDDM Theme set to:${NC} ${BOLD}$target_theme${NC}${target_variant:+ (variant: ${CYAN}$target_variant${NC})}"
+}
+
+set_sddm_wallpaper() {
+    local img="$1"
+    img="${img%\"}"
+    img="${img#\"}"
+    img="${img%\'}"
+    img="${img#\'}"
+    eval img="$img"
+
+    if [ -z "$img" ] || [ ! -f "$img" ]; then
+        echo -e "${RED}✘ Error: Wallpaper file not found: '$img'${NC}"
+        return 1
+    fi
+
+    local abs_img
+    abs_img=$(realpath "$img")
+    local ext="${abs_img##*.}"
+    local dest_filename="custom_bg.$ext"
+
+    # 1. Update sddm-astronaut-theme
+    if [ -d "$SDDM_THEMES_DIR/sddm-astronaut-theme" ]; then
+        sudo cp "$abs_img" "$SDDM_THEMES_DIR/sddm-astronaut-theme/Backgrounds/$dest_filename"
+        for conf in "$SDDM_THEMES_DIR/sddm-astronaut-theme/Themes"/*.conf; do
+            sudo sed -i -E "s|^Background=.*|Background=\"Backgrounds/$dest_filename\"|" "$conf" 2>/dev/null || true
+        done
+    fi
+
+    # 2. Update maldives
+    if [ -d "$SDDM_THEMES_DIR/maldives" ]; then
+        sudo cp "$abs_img" "$SDDM_THEMES_DIR/maldives/custom_bg.$ext"
+        sudo sed -i -E "s|^background=.*|background=custom_bg.$ext|" "$SDDM_THEMES_DIR/maldives/theme.conf" 2>/dev/null || true
+    fi
+
+    # 3. Update breeze
+    if [ -d "$SDDM_THEMES_DIR/breeze" ]; then
+        sudo cp "$abs_img" "$SDDM_THEMES_DIR/breeze/custom_bg.$ext"
+        sudo sed -i -E "s|^background=.*|background=$SDDM_THEMES_DIR/breeze/custom_bg.$ext|" "$SDDM_THEMES_DIR/breeze/theme.conf.user" 2>/dev/null || true
+    fi
+
+    # 4. Update archlinux-simple
+    if [ -d "$SDDM_THEMES_DIR/archlinux-simple" ]; then
+        sudo cp "$abs_img" "$SDDM_THEMES_DIR/archlinux-simple/custom_bg.$ext"
+        sudo sed -i -E "s|^background=.*|background=custom_bg.$ext|" "$SDDM_THEMES_DIR/archlinux-simple/theme.conf" 2>/dev/null || true
+    fi
+
+    # 5. Update simple-sddm-2
+    if [ -d "$SDDM_THEMES_DIR/simple-sddm-2" ]; then
+        sudo cp "$abs_img" "$SDDM_THEMES_DIR/simple-sddm-2/Backgrounds/$dest_filename"
+        sudo sed -i -E "s|^Background=.*|Background=\"Backgrounds/$dest_filename\"|" "$SDDM_THEMES_DIR/simple-sddm-2/theme.conf" 2>/dev/null || true
+    fi
+
+    # 6. Update ltmnight
+    if [ -d "$SDDM_THEMES_DIR/ltmnight" ]; then
+        sudo cp "$abs_img" "$SDDM_THEMES_DIR/ltmnight/Backgrounds/$dest_filename"
+        sudo sed -i -E "s|^Background=.*|Background=\"Backgrounds/$dest_filename\"|" "$SDDM_THEMES_DIR/ltmnight/Themes/hyprltm.conf" 2>/dev/null || true
+    fi
+
+    # 7. Update nebula, phantom-red, greenshift, orangeshift, golden-horizon, midnight-current
+    for th in nebula phantom-red greenshift orangeshift golden-horizon midnight-current; do
+        if [ -d "$SDDM_THEMES_DIR/$th" ]; then
+            sudo cp "$abs_img" "$SDDM_THEMES_DIR/$th/assets/$dest_filename"
+            sudo sed -i -E "s|^background=.*|background=assets/$dest_filename|" "$SDDM_THEMES_DIR/$th/theme.conf" 2>/dev/null || true
+        fi
+    done
+
+    echo "$abs_img" > "$SDDM_WALLPAPER_FILE"
+    echo -e "${GREEN}✔ SDDM login screen wallpaper updated to:${NC} $(basename "$abs_img")"
+}
+
+sync_sddm_wallpaper() {
+    local cur_wp
+    cur_wp=$(grep -m1 "path =" "$HYPRPAPER_CONF" 2>/dev/null | awk -F'=' '{print $2}' | xargs 2>/dev/null)
+    if [ -n "$cur_wp" ] && [ -f "$cur_wp" ]; then
+        set_sddm_wallpaper "$cur_wp"
+    else
+        echo -e "${RED}✘ Error: No active desktop wallpaper found in $HYPRPAPER_CONF${NC}"
+        return 1
+    fi
+}
+
+sync_desktop_from_sddm() {
+    local cur_theme cur_variant
+    cur_theme=$(cat "$SDDM_THEME_FILE" 2>/dev/null || echo "sddm-astronaut-theme")
+    cur_variant=$(cat "$SDDM_VARIANT_FILE" 2>/dev/null || echo "astronaut")
+
+    local candidate=""
+
+    # 1. If explicit SDDM wallpaper file is saved and valid
+    if [ -f "$SDDM_WALLPAPER_FILE" ]; then
+        local saved_wp
+        saved_wp=$(cat "$SDDM_WALLPAPER_FILE" 2>/dev/null | xargs 2>/dev/null)
+        if [ -n "$saved_wp" ] && [ -f "$saved_wp" ]; then
+            candidate="$saved_wp"
+        fi
+    fi
+
+    # 2. Match by active theme or variant from ~/Pictures/sddm-wallpapers
+    if [ -z "$candidate" ]; then
+        local sddm_dir="$HOME/Pictures/sddm-wallpapers"
+        if [ "$cur_theme" = "sddm-astronaut-theme" ]; then
+            case "$cur_variant" in
+                black_hole) candidate="$sddm_dir/sddm-black-hole.png" ;;
+                cyberpunk) candidate="$sddm_dir/sddm-cyberpunk.png" ;;
+                pixel_sakura*) candidate="$sddm_dir/sddm-pixel-sakura.png" ;;
+                hyprland_kath) candidate="$sddm_dir/sddm-hyprland-kath.png" ;;
+                jake_the_dog) candidate="$sddm_dir/sddm-jake-the-dog.png" ;;
+                japanese_aesthetic) candidate="$sddm_dir/sddm-japanese-aesthetic.png" ;;
+                post-apocalyptic_hacker) candidate="$sddm_dir/sddm-hacker-matrix.png" ;;
+                purple_leaves) candidate="$sddm_dir/sddm-purple-leaves.png" ;;
+                *) candidate="$sddm_dir/sddm-astronaut.png" ;;
+            esac
+        else
+            case "$cur_theme" in
+                nebula) candidate="$sddm_dir/sddm-nebula.png" ;;
+                phantom-red) candidate="$sddm_dir/sddm-phantom-red.png" ;;
+                greenshift) candidate="$sddm_dir/sddm-greenshift-1.png" ;;
+                orangeshift) candidate="$sddm_dir/sddm-orangeshift-1.png" ;;
+                golden-horizon) candidate="$sddm_dir/sddm-golden-horizon.png" ;;
+                midnight-current) candidate="$sddm_dir/sddm-midnight-current.png" ;;
+                simple-sddm-2) candidate="$sddm_dir/sddm-simple-hyprland.png" ;;
+                ltmnight) candidate="$sddm_dir/sddm-ltmnight.png" ;;
+                archlinux-simple) candidate="$sddm_dir/sddm-archlinux-simple.jpg" ;;
+                maldives) candidate="$sddm_dir/sddm-maldives.jpg" ;;
+                elarun) candidate="$sddm_dir/sddm-elarun.jpg" ;;
+                *)
+                    candidate=$(find "$sddm_dir" -maxdepth 1 -iname "*$cur_theme*" 2>/dev/null | head -n 1)
+                    ;;
+            esac
+        fi
+    fi
+
+    if [ -n "$candidate" ] && [ -f "$candidate" ]; then
+        set_wallpaper "$candidate"
+        echo -e "${GREEN}✔ Desktop wallpaper synchronized with active SDDM theme:${NC} $(basename "$candidate")"
+    else
+        echo -e "${RED}✘ Error: Could not determine SDDM wallpaper to synchronize.${NC}"
+        return 1
+    fi
+}
+
+preview_sddm() {
+    local dur="${1:-5}"
+    local cur_theme
+    cur_theme=$(cat "$SDDM_THEME_FILE" 2>/dev/null || echo "sddm-astronaut-theme")
+    echo -e "${CYAN}Launching live SDDM Login Screen preview (${dur}s / close window or press Esc to return)...${NC}"
+    timeout "${dur}s" sddm-greeter-qt6 --test-mode --theme "$SDDM_THEMES_DIR/$cur_theme" >/dev/null 2>&1 || true
+}
+
+set_cursor() {
+    local theme="$1"
+    local size="$2"
+
+    if [ -z "$size" ]; then
+        size=$(grep -m1 -oP 'XCURSOR_SIZE",\s*"\K[0-9]+' "$HYPR_CONF" 2>/dev/null || echo "24")
+    fi
+
+    # Live apply
+    hyprctl setcursor "$theme" "$size" >/dev/null 2>&1
+    gsettings set org.gnome.desktop.interface cursor-theme "$theme" 2>/dev/null || true
+    gsettings set org.gnome.desktop.interface cursor-size "$size" 2>/dev/null || true
+
+    # Persist in hyprland.lua
+    if [ -f "$HYPR_CONF" ]; then
+        sed -i -E "s/hl\.env\(\"XCURSOR_THEME\",\s*\".*\"\)/hl.env(\"XCURSOR_THEME\", \"$theme\")/" "$HYPR_CONF"
+        sed -i -E "s/hl\.env\(\"XCURSOR_SIZE\",\s*\".*\"\)/hl.env(\"XCURSOR_SIZE\", \"$size\")/" "$HYPR_CONF"
+        sed -i -E "s/hl\.env\(\"HYPRCURSOR_THEME\",\s*\".*\"\)/hl.env(\"HYPRCURSOR_THEME\", \"$theme\")/" "$HYPR_CONF"
+        sed -i -E "s/hl\.env\(\"HYPRCURSOR_SIZE\",\s*\".*\"\)/hl.env(\"HYPRCURSOR_SIZE\", \"$size\")/" "$HYPR_CONF"
+    fi
+
+    echo -e "${GREEN}✔ Cursor updated to:${NC} $theme (size: $size)"
+}
+
+set_mode_light() {
+    echo "light" > "$MODE_FILE"
+
+    local light_wp="$HOME/Pictures/Wallpapers/nord-light-mountain.png"
+    if [ ! -f "$light_wp" ]; then
+        light_wp="$HOME/Pictures/Wallpapers/nord-light-waves.png"
+    fi
+    if [ -f "$light_wp" ]; then
+        sed -i -E "s|path = .*|path = $light_wp|g" "$HYPRPAPER_CONF" 2>/dev/null || true
+        sed -i -E "s|path = .*|path = $light_wp|g" "$HYPRLOCK_CONF" 2>/dev/null || true
+        hyprctl hyprpaper wallpaper "eDP-1,$light_wp,cover" >/dev/null 2>&1 || true
+        systemctl --user restart hyprpaper.service >/dev/null 2>&1 || true
+    fi
+
+    cat << 'EOF' > "$WAYBAR_COLORS"
+@define-color accent #5e81ac;
+@define-color window-title #2e3440;
+@define-color text-main #2e3440;
+@define-color text-dim #4c566a;
+@define-color bar-bg rgba(236, 239, 244, 0.90);
+@define-color bar-border rgba(76, 86, 106, 0.25);
+EOF
+    killall -SIGUSR2 waybar 2>/dev/null || true
+
+    hyprctl eval "hl.config({ general = { col = { active_border = 'rgba(5e81acee)', inactive_border = 'rgba(d8dee9aa)' } }, decoration = { active_opacity = 1.0, inactive_opacity = 0.94, shadow = { color = 'rgba(46, 52, 64, 0.35)', range = 10 } } })" >/dev/null 2>&1
+    sed -i -E "s/^\s*active_border\s*=\s*.*/            active_border   = \"rgba(5e81acee)\",/" "$HYPR_CONF" 2>/dev/null || true
+    sed -i -E "s/^\s*inactive_border\s*=\s*.*/            inactive_border = \"rgba(d8dee9aa)\",/" "$HYPR_CONF" 2>/dev/null || true
+    sed -i -E "s/active_opacity\s*=\s*[0-9.]+/active_opacity = 1.0/" "$HYPR_CONF" 2>/dev/null || true
+    sed -i -E "s/inactive_opacity\s*=\s*[0-9.]+/inactive_opacity = 0.94/" "$HYPR_CONF" 2>/dev/null || true
+    sed -i -E '/shadow\s*=\s*\{/,/\}/ s/color\s*=\s*.*/color        = "rgba(46, 52, 64, 0.35)",/' "$HYPR_CONF" 2>/dev/null || true
+
+    touch "$HOME/.config/wezterm/wezterm.lua" 2>/dev/null || true
+    if [ -f "$HOME/.config/kitty/nord-light.conf" ]; then
+        ln -sf "$HOME/.config/kitty/nord-light.conf" "$HOME/.config/kitty/current-theme.conf" 2>/dev/null || true
+        pkill -SIGUSR1 kitty 2>/dev/null || true
+    fi
+
+    if [ -f "$HOME/.config/rofi/colors-light.rasi" ]; then
+        cp "$HOME/.config/rofi/colors-light.rasi" "$HOME/.config/rofi/colors.rasi" 2>/dev/null || true
+    fi
+
+    if [ -f "$STARSHIP_CONF" ]; then
+        sed -i -E 's/style_user\s*=\s*".*"/style_user = "bold #5e81ac"/' "$STARSHIP_CONF" 2>/dev/null || true
+    fi
+    if [ -f "$HYPRLOCK_CONF" ]; then
+        sed -i -E 's/color = rgba\([0-9]+,\s*[0-9]+,\s*[0-9]+,\s*0\.9\)/color = rgba(94, 129, 172, 0.9)/g' "$HYPRLOCK_CONF" 2>/dev/null || true
+        sed -i -E 's/outer_color = .*/outer_color = rgba(94, 129, 172, 0.85)/' "$HYPRLOCK_CONF" 2>/dev/null || true
+    fi
+}
+
+set_mode_dark() {
+    echo "dark" > "$MODE_FILE"
+
+    local dark_wp="$HOME/Pictures/Wallpapers/nord-dark.png"
+    if [ ! -f "$dark_wp" ]; then
+        dark_wp="$HOME/Pictures/Wallpapers/nord-study.png"
+    fi
+    if [ -f "$dark_wp" ]; then
+        sed -i -E "s|path = .*|path = $dark_wp|g" "$HYPRPAPER_CONF" 2>/dev/null || true
+        sed -i -E "s|path = .*|path = $dark_wp|g" "$HYPRLOCK_CONF" 2>/dev/null || true
+        hyprctl hyprpaper wallpaper "eDP-1,$dark_wp,cover" >/dev/null 2>&1 || true
+        systemctl --user restart hyprpaper.service >/dev/null 2>&1 || true
+    fi
+
+    cat << 'EOF' > "$WAYBAR_COLORS"
+@define-color accent #88c0d0;
+@define-color window-title #88c0d0;
+@define-color text-main #eceff4;
+@define-color text-dim #d8dee9;
+@define-color bar-bg transparent;
+@define-color bar-border transparent;
+EOF
+    killall -SIGUSR2 waybar 2>/dev/null || true
+
+    hyprctl eval "hl.config({ general = { col = { active_border = 'rgba(88c0d0ee)', inactive_border = 'rgba(22242ecc)' } }, decoration = { active_opacity = 0.78, inactive_opacity = 0.71, shadow = { color = 'rgba(050508bb)', range = 12 } } })" >/dev/null 2>&1
+    sed -i -E "s/^\s*active_border\s*=\s*.*/            active_border   = \"rgba(88c0d0ee)\",/" "$HYPR_CONF" 2>/dev/null || true
+    sed -i -E "s/^\s*inactive_border\s*=\s*.*/            inactive_border = \"rgba(22242ecc)\",/" "$HYPR_CONF" 2>/dev/null || true
+    sed -i -E "s/active_opacity\s*=\s*[0-9.]+/active_opacity = 0.78/" "$HYPR_CONF" 2>/dev/null || true
+    sed -i -E "s/inactive_opacity\s*=\s*[0-9.]+/inactive_opacity = 0.71/" "$HYPR_CONF" 2>/dev/null || true
+    sed -i -E '/shadow\s*=\s*\{/,/\}/ s/color\s*=\s*.*/color        = "rgba(050508bb)",/' "$HYPR_CONF" 2>/dev/null || true
+
+    touch "$HOME/.config/wezterm/wezterm.lua" 2>/dev/null || true
+    if [ -f "$HOME/.config/kitty/nord-dark.conf" ]; then
+        ln -sf "$HOME/.config/kitty/nord-dark.conf" "$HOME/.config/kitty/current-theme.conf" 2>/dev/null || true
+        pkill -SIGUSR1 kitty 2>/dev/null || true
+    fi
+
+    if [ -f "$HOME/.config/rofi/colors-dark.rasi" ]; then
+        cp "$HOME/.config/rofi/colors-dark.rasi" "$HOME/.config/rofi/colors.rasi" 2>/dev/null || true
+    fi
+
+    if [ -f "$STARSHIP_CONF" ]; then
+        sed -i -E 's/style_user\s*=\s*".*"/style_user = "bold #88c0d0"/' "$STARSHIP_CONF" 2>/dev/null || true
+    fi
+    if [ -f "$HYPRLOCK_CONF" ]; then
+        sed -i -E 's/color = rgba\([0-9]+,\s*[0-9]+,\s*[0-9]+,\s*0\.9\)/color = rgba(136, 192, 208, 0.9)/g' "$HYPRLOCK_CONF" 2>/dev/null || true
+        sed -i -E 's/outer_color = .*/outer_color = rgba(136, 192, 208, 0.85)/' "$HYPRLOCK_CONF" 2>/dev/null || true
+    fi
+}
+
+toggle_theme() {
+    local mode="dark"
+    if [ -f "$MODE_FILE" ]; then
+        mode=$(cat "$MODE_FILE" | tr -d '[:space:]')
+    fi
+
+    if [ "$mode" = "light" ]; then
+        set_mode_dark
+    else
+        set_mode_light
+    fi
+}
+
+reset_defaults() {
+    set_mode_dark
+    set_color "#88c0d0"
+    set_radius 8
+    set_animation "smooth" 5
+    set_navbar_theme "transparent"
+    set_navbar_position "top"
+    set_navbar_height 34
+    set_sddm_theme "sddm-astronaut-theme" "astronaut"
+    set_blur 6
+    set_opacity 0.78
+    set_shadow 12 3
+    set_shadow_color "#2e3440"
+    set_cursor "Simp1e-Nord-Darker-Hash" 24
+}
+
+# ------------------------------------------------------------------------------
+# 2. SEAMLESS INTERACTIVE SUBMENUS (Click Enter to Apply & Stay in Menu)
+# ------------------------------------------------------------------------------
+
+menu_wallpaper() {
+    local wp_files=()
+    local wp_paths=()
+
+    while IFS= read -r f; do
+        if [ -f "$f" ]; then
+            wp_files+=("$(basename "$f")")
+            wp_paths+=("$f")
+        fi
+    done < <(find "$HOME/Imágenes" "$HOME/Pictures" "$HOME/.config/hypr" -maxdepth 3 -type f \( -name "*.png" -o -name "*.jpg" -o -name "*.jpeg" -o -name "*.webp" \) 2>/dev/null | sort -u)
+
+    local choices=(
+        "← Back to Main Menu"
+        "🎯 Auto-detect & Apply Best Accent for Current Wallpaper"
+        "🔄 Sync Desktop with Active SDDM Login Screen Wallpaper"
+        "📂 Browse file with picker..."
+        "⌨️  Type or paste file path..."
+    )
+    for w in "${wp_files[@]}"; do
+        choices+=("🖼️  $w")
+    done
+
+    local sub_msg=""
+    while true; do
+        clear
+        echo -e "${CYAN}${BOLD}── Wallpaper Gallery ──${NC}"
+        local cur_wp
+        cur_wp=$(grep -m1 "path =" "$HYPRPAPER_CONF" 2>/dev/null | awk -F'=' '{print $2}' | xargs basename 2>/dev/null || echo "default")
+        echo -e "  Current Wallpaper: ${GREEN}$cur_wp${NC}"
+        if [ -n "$sub_msg" ]; then
+            echo -e "  $sub_msg"
+        fi
+        echo -e "${DIM}  ───────────────────────────────────────────────────────────────────${NC}"
+
+        if command -v gum &>/dev/null && [ -t 0 ]; then
+            local picked
+            picked=$(gum choose --height=15 --cursor.foreground="#88c0d0" --header="Select wallpaper (Enter to apply, stays in gallery):" "${choices[@]}")
+            [ -z "$picked" ] || [ "$picked" = "← Back to Main Menu" ] && break
+
+            if [ "$picked" = "🎯 Auto-detect & Apply Best Accent for Current Wallpaper" ]; then
+                local best_c
+                best_c=$(detect_wallpaper_color)
+                if [ -n "$best_c" ]; then
+                    set_color "$best_c" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Auto-detected best accent color:${NC} $best_c"
+                    LAST_MSG="${GREEN}✔ Wallpaper accent applied:${NC} $best_c"
+                fi
+            elif [ "$picked" = "🔄 Sync Desktop with Active SDDM Login Screen Wallpaper" ]; then
+                sync_desktop_from_sddm >/dev/null 2>&1
+                local cur_w
+                cur_w=$(grep -m1 "path =" "$HYPRPAPER_CONF" 2>/dev/null | awk -F'=' '{print $2}' | xargs basename 2>/dev/null)
+                sub_msg="${GREEN}✔ Synced Desktop with SDDM:${NC} $cur_w"
+                LAST_MSG="${GREEN}✔ Synced Desktop with SDDM:${NC} $cur_w"
+            elif [ "$picked" = "📂 Browse file with picker..." ]; then
+                local start_dir="$HOME/Imágenes/Wallpapers"
+                [ ! -d "$start_dir" ] && start_dir="$HOME/Pictures/sddm-wallpapers"
+                [ ! -d "$start_dir" ] && start_dir="$HOME/Pictures/Wallpapers"
+                [ ! -d "$start_dir" ] && start_dir="$HOME"
+                local sel
+                sel=$(gum file "$start_dir" 2>/dev/null)
+                if [ -n "$sel" ] && [ -f "$sel" ]; then
+                    set_wallpaper "$sel" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied:${NC} $(basename "$sel")"
+                    LAST_MSG="${GREEN}✔ Wallpaper applied:${NC} $(basename "$sel")"
+                fi
+            elif [ "$picked" = "⌨️  Type or paste file path..." ]; then
+                local sel
+                sel=$(gum input --placeholder "/path/to/wallpaper.jpg" --prompt "Wallpaper Path > ")
+                if [ -n "$sel" ] && [ -f "$sel" ]; then
+                    set_wallpaper "$sel" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied:${NC} $(basename "$sel")"
+                    LAST_MSG="${GREEN}✔ Wallpaper applied:${NC} $(basename "$sel")"
+                elif [ -n "$sel" ]; then
+                    sub_msg="${RED}✘ File not found:${NC} $sel"
+                fi
+            else
+                local fname="${picked#🖼️  }"
+                for p in "${wp_paths[@]}"; do
+                    if [ "$(basename "$p")" = "$fname" ]; then
+                        set_wallpaper "$p" >/dev/null 2>&1
+                        sub_msg="${GREEN}✔ Applied:${NC} $fname"
+                        LAST_MSG="${GREEN}✔ Wallpaper applied:${NC} $fname"
+                        break
+                    fi
+                done
+            fi
+        else
+            echo "0) ← Back to Main Menu"
+            echo "1) Auto-detect Best Accent for Current Wallpaper"
+            echo "2) Sync Desktop with Active SDDM Wallpaper"
+            echo "3) Browse file with picker"
+            echo "4) Type or paste file path"
+            local idx=5
+            for w in "${wp_files[@]}"; do
+                echo "$idx) $w"
+                ((idx++))
+            done
+            read -r -p "Choose wallpaper [0-$((idx-1))]: " opt
+            [ "$opt" = "0" ] || [ "$opt" = "b" ] || [ -z "$opt" ] && break
+            if [ "$opt" = "1" ]; then
+                set_autocolor
+            elif [ "$opt" = "2" ]; then
+                sync_desktop_from_sddm
+            elif [ "$opt" -ge 5 ] 2>/dev/null && [ "$opt" -lt "$idx" ] 2>/dev/null; then
+                local selected_path="${wp_paths[$((opt-5))]}"
+                set_wallpaper "$selected_path" >/dev/null 2>&1
+                sub_msg="${GREEN}✔ Applied:${NC} $(basename "$selected_path")"
+            fi
+        fi
+    done
+}
+
+menu_cursor() {
+    local cursors=()
+    while IFS= read -r c; do
+        [ -n "$c" ] && cursors+=("$c")
+    done < <(
+        for dir in /usr/share/icons/* /usr/local/share/icons/* "$HOME/.local/share/icons/"* "$HOME/.icons/"*; do
+            if [ -d "$dir/cursors" ] || [ -d "$dir/hyprcursors" ] || [ -f "$dir/manifest.hl" ]; then
+                basename "$dir"
+            fi
+        done | sort -u
+    )
+
+    local choices=("← Back to Main Menu")
+    for c in "${cursors[@]}"; do
+        choices+=("🖱️  $c")
+    done
+
+    local sub_msg=""
+    while true; do
+        clear
+        echo -e "${CYAN}${BOLD}── Cursor Themes ──${NC}"
+        local cur_cursor cur_size
+        cur_cursor=$(grep -m1 -oP 'XCURSOR_THEME",\s*"\K[^"]+' "$HYPR_CONF" 2>/dev/null || echo "Simp1e-Nord-Darker-Hash")
+        cur_size=$(grep -m1 -oP 'XCURSOR_SIZE",\s*"\K[0-9]+' "$HYPR_CONF" 2>/dev/null || echo "24")
+        echo -e "  Current Cursor: ${GREEN}$cur_cursor ($cur_size px)${NC}"
+        if [ -n "$sub_msg" ]; then
+            echo -e "  $sub_msg"
+        fi
+        echo -e "${DIM}  ───────────────────────────────────────────────────────────────────${NC}"
+
+        if command -v gum &>/dev/null && [ -t 0 ]; then
+            local picked
+            picked=$(gum choose --height=14 --cursor.foreground="#88c0d0" --header="Select cursor (Enter to apply, stays in cursor window):" "${choices[@]}")
+            [ -z "$picked" ] || [ "$picked" = "← Back to Main Menu" ] && break
+
+            local theme="${picked#🖱️  }"
+            set_cursor "$theme" "$cur_size" >/dev/null 2>&1
+            sub_msg="${GREEN}✔ Applied:${NC} $theme ($cur_size px)"
+            LAST_MSG="${GREEN}✔ Cursor updated to:${NC} $theme"
+        else
+            echo "0) ← Back to Main Menu"
+            local idx=1
+            for c in "${cursors[@]}"; do
+                echo "$idx) $c"
+                ((idx++))
+            done
+            read -r -p "Choose cursor [0-$((idx-1))]: " opt
+            [ "$opt" = "0" ] || [ "$opt" = "b" ] || [ -z "$opt" ] && break
+            if [ "$opt" -ge 1 ] 2>/dev/null && [ "$opt" -lt "$idx" ] 2>/dev/null; then
+                local selected_cursor="${cursors[$((opt-1))]}"
+                set_cursor "$selected_cursor" "$cur_size" >/dev/null 2>&1
+                sub_msg="${GREEN}✔ Applied:${NC} $selected_cursor"
+            fi
+        fi
+    done
+}
+
+menu_cursor_size() {
+    local choices=(
+        "← Back to Main Menu"
+        "20 px (Small)"
+        "22 px (Compact)"
+        "24 px (Standard - Default)"
+        "28 px (Medium)"
+        "32 px (Large)"
+        "48 px (Extra Large)"
+        "Custom size..."
+    )
+
+    local sub_msg=""
+    while true; do
+        clear
+        echo -e "${CYAN}${BOLD}── Cursor Size ──${NC}"
+        local cur_theme cur_size
+        cur_theme=$(grep -m1 -oP 'XCURSOR_THEME",\s*"\K[^"]+' "$HYPR_CONF" 2>/dev/null || echo "Simp1e-Nord-Darker-Hash")
+        cur_size=$(grep -m1 -oP 'XCURSOR_SIZE",\s*"\K[0-9]+' "$HYPR_CONF" 2>/dev/null || echo "24")
+        echo -e "  Current Cursor: ${GREEN}$cur_theme${NC}  Size: ${GREEN}${cur_size}px${NC}"
+        if [ -n "$sub_msg" ]; then
+            echo -e "  $sub_msg"
+        fi
+        echo -e "${DIM}  ───────────────────────────────────────────────────────────────────${NC}"
+
+        if command -v gum &>/dev/null && [ -t 0 ]; then
+            local picked
+            picked=$(gum choose --height=10 --cursor.foreground="#88c0d0" --header="Select cursor size (Enter to apply, stays in window):" "${choices[@]}")
+            [ -z "$picked" ] || [ "$picked" = "← Back to Main Menu" ] && break
+
+            local size=24
+            case "$picked" in
+                *"20 px"*) size=20 ;;
+                *"22 px"*) size=22 ;;
+                *"24 px"*) size=24 ;;
+                *"28 px"*) size=28 ;;
+                *"32 px"*) size=32 ;;
+                *"48 px"*) size=48 ;;
+                "Custom size...")
+                    size=$(gum input --placeholder "24" --prompt "Cursor Size (16-64) > ")
+                    ;;
+            esac
+
+            if [ -n "$size" ]; then
+                set_cursor "$cur_theme" "$size" >/dev/null 2>&1
+                sub_msg="${GREEN}✔ Applied size:${NC} ${size}px"
+                LAST_MSG="${GREEN}✔ Cursor size set to:${NC} ${size}px"
+            fi
+        else
+            echo "0) ← Back to Main Menu"
+            echo "1) 20 px"
+            echo "2) 22 px"
+            echo "3) 24 px"
+            echo "4) 28 px"
+            echo "5) 32 px"
+            echo "6) 48 px"
+            read -r -p "Choose size [0-6]: " opt
+            [ "$opt" = "0" ] || [ "$opt" = "b" ] || [ -z "$opt" ] && break
+            case "$opt" in
+                1) set_cursor "$cur_theme" 20 ;;
+                2) set_cursor "$cur_theme" 22 ;;
+                3) set_cursor "$cur_theme" 24 ;;
+                4) set_cursor "$cur_theme" 28 ;;
+                5) set_cursor "$cur_theme" 32 ;;
+                6) set_cursor "$cur_theme" 48 ;;
+            esac
+        fi
+    done
+}
+
+menu_color() {
+    local choices=(
+        "← Back to Main Menu"
+        "🤖 Auto-detect Best Color from Current Wallpaper"
+        "🎨 Wallpaper Palette (Choose extracted color)..."
+        "❄️  Nord Frost Blue   (#88c0d0)"
+        "🌿 Aurora Green       (#a3be8c)"
+        "🍋 Aurora Yellow      (#ebcb8b)"
+        "🍊 Aurora Orange      (#d08770)"
+        "🍓 Aurora Red         (#bf616a)"
+        "🍇 Aurora Purple      (#b48ead)"
+        "🌸 Sakura Pink        (#f5c2e7)"
+        "⚡ Cyberpunk Cyan     (#00f0ff)"
+        "🔥 Crimson Flame      (#ff5555)"
+        "🎯 Custom Hex Code..."
+    )
+
+    local sub_msg=""
+    while true; do
+        clear
+        echo -e "${CYAN}${BOLD}── Accent Colors ──${NC}"
+        local cur_border
+        cur_border=$(grep -m1 -oP 'active_border\s*=\s*"rgba\(\K[0-9a-fA-F]{6}' "$HYPR_CONF" 2>/dev/null || echo "88c0d0")
+        echo -e "  Current Accent: ${GREEN}#$cur_border${NC} (Window Borders, Waybar, Starship)"
+        if [ -n "$sub_msg" ]; then
+            echo -e "  $sub_msg"
+        fi
+        echo -e "${DIM}  ───────────────────────────────────────────────────────────────────${NC}"
+
+        if command -v gum &>/dev/null && [ -t 0 ]; then
+            local picked
+            picked=$(gum choose --height=14 --cursor.foreground="#88c0d0" --header="Select accent color (Enter to apply, stays in window):" "${choices[@]}")
+            [ -z "$picked" ] || [ "$picked" = "← Back to Main Menu" ] && break
+
+            local hex=""
+            case "$picked" in
+                *"Auto-detect"*)
+                    hex=$(detect_wallpaper_color)
+                    ;;
+                *"Wallpaper Palette"*)
+                    local cur_w
+                    cur_w=$(grep -m1 "path =" "$HYPRPAPER_CONF" 2>/dev/null | awk -F'=' '{print $2}' | xargs)
+                    local palette_lines=()
+                    while IFS= read -r line; do
+                        [ -n "$line" ] && palette_lines+=("$line")
+                    done < <(/home/wassim/.local/bin/wallpaper-color "$cur_w" palette 2>/dev/null)
+                    if [ "${#palette_lines[@]}" -gt 0 ]; then
+                        local pal_choices=("← Back")
+                        for c in "${palette_lines[@]}"; do
+                            pal_choices+=("🎨 $c")
+                        done
+                        local picked_pal
+                        picked_pal=$(gum choose --height=10 --cursor.foreground="#88c0d0" --header="Select color from wallpaper palette:" "${pal_choices[@]}")
+                        if [ -n "$picked_pal" ] && [ "$picked_pal" != "← Back" ]; then
+                            hex="${picked_pal#🎨 }"
+                        fi
+                    fi
+                    ;;
+                *"#88c0d0"*) hex="#88c0d0" ;;
+                *"#a3be8c"*) hex="#a3be8c" ;;
+                *"#ebcb8b"*) hex="#ebcb8b" ;;
+                *"#d08770"*) hex="#d08770" ;;
+                *"#bf616a"*) hex="#bf616a" ;;
+                *"#b48ead"*) hex="#b48ead" ;;
+                *"#f5c2e7"*) hex="#f5c2e7" ;;
+                *"#00f0ff"*) hex="#00f0ff" ;;
+                *"#ff5555"*) hex="#ff5555" ;;
+                "🎯 Custom Hex Code...")
+                    hex=$(gum input --placeholder "#88c0d0" --prompt "Hex Code > ")
+                    ;;
+            esac
+
+            if [ -n "$hex" ]; then
+                set_color "$hex" >/dev/null 2>&1
+                sub_msg="${GREEN}✔ Applied color:${NC} $hex"
+                LAST_MSG="${GREEN}✔ Accent color applied:${NC} $hex"
+            fi
+        else
+            echo "0) ← Back to Main Menu"
+            echo "1) Auto-detect Best Color from Wallpaper"
+            echo "2) #88c0d0 (Frost Blue)"
+            echo "3) #a3be8c (Aurora Green)"
+            echo "4) #ebcb8b (Aurora Yellow)"
+            echo "5) #d08770 (Aurora Orange)"
+            echo "6) #bf616a (Aurora Red)"
+            echo "7) #b48ead (Aurora Purple)"
+            read -r -p "Choose color [0-7]: " opt
+            [ "$opt" = "0" ] || [ "$opt" = "b" ] || [ -z "$opt" ] && break
+            case "$opt" in
+                1) set_autocolor ;;
+                2) set_color "#88c0d0" ;;
+                3) set_color "#a3be8c" ;;
+                4) set_color "#ebcb8b" ;;
+                5) set_color "#d08770" ;;
+                6) set_color "#bf616a" ;;
+                7) set_color "#b48ead" ;;
+            esac
+        fi
+    done
+}
+
+menu_app_bg() {
+    local sub_msg=""
+    while true; do
+        clear
+        local cur_bg
+        cur_bg=$(get_current_app_bg)
+
+        local wp_accent
+        wp_accent=$(detect_wallpaper_color)
+        local wp_raw="${wp_accent#\#}"
+        local wr=$((16#${wp_raw:0:2}))
+        local wg=$((16#${wp_raw:2:2}))
+        local wb=$((16#${wp_raw:4:2}))
+        local tint_r=$(( wr * 8 / 100 ))
+        local tint_g=$(( wg * 8 / 100 ))
+        local tint_b=$(( wb * 8 / 100 ))
+        local wp_tint
+        wp_tint=$(printf "#%02x%02x%02x" "$tint_r" "$tint_g" "$tint_b")
+
+        echo -e "${CYAN}${BOLD}── Background Color (File Explorer, Terminals & Rofi) ──${NC}"
+        echo -e "  Current Background: ${YELLOW}$cur_bg${NC} (Nemo, Wezterm, Kitty, Rofi)"
+        if [ -n "$sub_msg" ]; then
+            echo -e "  $sub_msg"
+        fi
+        echo -e "${DIM}  ───────────────────────────────────────────────────────────────────${NC}"
+
+        local choices=(
+            "← Back to Main Menu"
+            "⚫ Pure Black       (#000000)  [OLED Pitch Black]"
+            "🌌 Deep Obsidian    (#0a0b10)  [Dark night with subtle blue tint]"
+            "🌊 Midnight Navy    (#0b101b)  [Deep aesthetic ocean tone]"
+            "☕ Dark Charcoal    (#121214)  [Minimal studio dark]"
+            "❄️  Nord Polar Night (#2e3440)  [Classic Nord terminal base]"
+            "🌸 Catppuccin Mocha (#1e1e2e)  [Soft aesthetic violet-black]"
+            "🌃 Tokyo Night      (#1a1b26)  [Modern cyberpunk dark]"
+            "🪵 Gruvbox Dark     (#1d2021)  [Retro warm earth dark]"
+            "🎯 Match Wallpaper  ($wp_tint)  [Dark tint matched to desktop]"
+            "🎯 Custom Hex Code..."
+        )
+
+        if command -v gum &>/dev/null && [ -t 0 ]; then
+            local picked
+            picked=$(gum choose --height=15 --cursor.foreground="#88c0d0" --header="Select background color (Enter to apply):" "${choices[@]}")
+            [ -z "$picked" ] || [ "$picked" = "← Back to Main Menu" ] && break
+
+            local hex=""
+            case "$picked" in
+                *"#000000"*) hex="#000000" ;;
+                *"#0a0b10"*) hex="#0a0b10" ;;
+                *"#0b101b"*) hex="#0b101b" ;;
+                *"#121214"*) hex="#121214" ;;
+                *"#2e3440"*) hex="#2e3440" ;;
+                *"#1e1e2e"*) hex="#1e1e2e" ;;
+                *"#1a1b26"*) hex="#1a1b26" ;;
+                *"#1d2021"*) hex="#1d2021" ;;
+                *"Match Wallpaper"*) hex="$wp_tint" ;;
+                "🎯 Custom Hex Code...")
+                    hex=$(gum input --placeholder "#000000" --prompt "Hex Code > ")
+                    ;;
+            esac
+
+            if [ -n "$hex" ]; then
+                set_app_bg "$hex" >/dev/null 2>&1
+                sub_msg="${GREEN}✔ Applied background:${NC} $hex"
+                LAST_MSG="${GREEN}✔ App/Terminal background set to:${NC} $hex"
+            fi
+        else
+            echo "0) ← Back to Main Menu"
+            echo "1) Pure Black (#000000) [OLED Pitch Black]"
+            echo "2) Deep Obsidian (#0a0b10)"
+            echo "3) Midnight Navy (#0b101b)"
+            echo "4) Dark Charcoal (#121214)"
+            echo "5) Nord Polar Night (#2e3440)"
+            echo "6) Catppuccin Mocha (#1e1e2e)"
+            echo "7) Tokyo Night (#1a1b26)"
+            echo "8) Gruvbox Dark (#1d2021)"
+            echo "9) Match Wallpaper Tint ($wp_tint)"
+            echo "10) Custom Hex Code"
+            read -r -p "Choose background [0-10]: " opt
+            [ "$opt" = "0" ] || [ "$opt" = "b" ] || [ -z "$opt" ] && break
+            case "$opt" in
+                1) set_app_bg "#000000" ;;
+                2) set_app_bg "#0a0b10" ;;
+                3) set_app_bg "#0b101b" ;;
+                4) set_app_bg "#121214" ;;
+                5) set_app_bg "#2e3440" ;;
+                6) set_app_bg "#1e1e2e" ;;
+                7) set_app_bg "#1a1b26" ;;
+                8) set_app_bg "#1d2021" ;;
+                9) set_app_bg "$wp_tint" ;;
+                10)
+                    read -r -p "Enter hex (e.g. #050505): " chex
+                    [ -n "$chex" ] && set_app_bg "$chex"
+                    ;;
+            esac
+        fi
+    done
+}
+
+menu_blur() {
+    local choices=(
+        "← Back to Main Menu"
+        "0  (Disabled - No Blur)"
+        "2  (Very Subtle Blur)"
+        "4  (Light Blur)"
+        "6  (Standard Nord Blur)"
+        "8  (Deep Frosted Glass)"
+        "12 (Maximum Ambient Blur)"
+        "🎯 Custom number..."
+    )
+
+    local sub_msg=""
+    while true; do
+        clear
+        echo -e "${CYAN}${BOLD}── Window Blur ──${NC}"
+        local cur_blur
+        cur_blur=$(grep -m1 -oP 'size\s*=\s*\K[0-9]+' "$HYPR_CONF" 2>/dev/null || echo "6")
+        echo -e "  Current Blur: ${GREEN}size $cur_blur${NC}"
+        if [ -n "$sub_msg" ]; then
+            echo -e "  $sub_msg"
+        fi
+        echo -e "${DIM}  ───────────────────────────────────────────────────────────────────${NC}"
+
+        if command -v gum &>/dev/null && [ -t 0 ]; then
+            local picked
+            picked=$(gum choose --height=10 --cursor.foreground="#88c0d0" --header="Select blur (Enter to apply, stays in window):" "${choices[@]}")
+            [ -z "$picked" ] || [ "$picked" = "← Back to Main Menu" ] && break
+
+            local val=6
+            case "$picked" in
+                *"0  ("*) val=0 ;;
+                *"2  ("*) val=2 ;;
+                *"4  ("*) val=4 ;;
+                *"6  ("*) val=6 ;;
+                *"8  ("*) val=8 ;;
+                *"12 ("*) val=12 ;;
+                "🎯 Custom number...")
+                    val=$(gum input --placeholder "6" --prompt "Blur Size (0-15) > ")
+                    ;;
+            esac
+
+            if [ -n "$val" ]; then
+                set_blur "$val" >/dev/null 2>&1
+                sub_msg="${GREEN}✔ Applied blur:${NC} size $val"
+                LAST_MSG="${GREEN}✔ Window blur applied:${NC} size $val"
+            fi
+        else
+            echo "0) ← Back to Main Menu"
+            echo "1) 0 (Disabled)"
+            echo "2) 4 (Light)"
+            echo "3) 6 (Default)"
+            echo "4) 8 (Deep)"
+            read -r -p "Choose blur [0-4]: " opt
+            [ "$opt" = "0" ] || [ "$opt" = "b" ] || [ -z "$opt" ] && break
+            case "$opt" in
+                1) set_blur 0 ;;
+                2) set_blur 4 ;;
+                3) set_blur 6 ;;
+                4) set_blur 8 ;;
+            esac
+        fi
+    done
+}
+
+menu_opacity() {
+    local choices=(
+        "← Back to Main Menu"
+        "1.00 (Fully Opaque - Crisp for Daylight)"
+        "0.95 (Subtle 5% Transparency)"
+        "0.90 (Crisp 10% Transparency)"
+        "0.85 (Medium 15% Transparency)"
+        "0.78 (Deep Frosted Glass - Nord Dark Default)"
+        "0.70 (High Transparency)"
+        "🎯 Custom value..."
+    )
+
+    local sub_msg=""
+    while true; do
+        clear
+        echo -e "${CYAN}${BOLD}── Window Opacity & Transparency ──${NC}"
+        local cur_opac
+        cur_opac=$(grep -m1 -oP 'active_opacity\s*=\s*\K[0-9.]+' "$HYPR_CONF" 2>/dev/null || echo "1.0")
+        echo -e "  Current Opacity: ${GREEN}$cur_opac${NC}"
+        if [ -n "$sub_msg" ]; then
+            echo -e "  $sub_msg"
+        fi
+        echo -e "${DIM}  ───────────────────────────────────────────────────────────────────${NC}"
+
+        if command -v gum &>/dev/null && [ -t 0 ]; then
+            local picked
+            picked=$(gum choose --height=10 --cursor.foreground="#88c0d0" --header="Select opacity (Enter to apply, stays in window):" "${choices[@]}")
+            [ -z "$picked" ] || [ "$picked" = "← Back to Main Menu" ] && break
+
+            local val="0.78"
+            case "$picked" in
+                *"1.00"*) val="1.00" ;;
+                *"0.95"*) val="0.95" ;;
+                *"0.90"*) val="0.90" ;;
+                *"0.85"*) val="0.85" ;;
+                *"0.78"*) val="0.78" ;;
+                *"0.70"*) val="0.70" ;;
+                "🎯 Custom value...")
+                    val=$(gum input --placeholder "0.85" --prompt "Opacity (0.50 to 1.00) > ")
+                    ;;
+            esac
+
+            if [ -n "$val" ]; then
+                set_opacity "$val" >/dev/null 2>&1
+                sub_msg="${GREEN}✔ Applied opacity:${NC} $val"
+                LAST_MSG="${GREEN}✔ Window opacity applied:${NC} $val"
+            fi
+        else
+            echo "0) ← Back to Main Menu"
+            echo "1) 1.00 (Opaque)"
+            echo "2) 0.90 (Subtle)"
+            echo "3) 0.85 (Medium)"
+            echo "4) 0.78 (Default Nord)"
+            read -r -p "Choose opacity [0-4]: " opt
+            [ "$opt" = "0" ] || [ "$opt" = "b" ] || [ -z "$opt" ] && break
+            case "$opt" in
+                1) set_opacity 1.00 ;;
+                2) set_opacity 0.90 ;;
+                3) set_opacity 0.85 ;;
+                4) set_opacity 0.78 ;;
+            esac
+        fi
+    done
+}
+
+menu_shadow_size() {
+    local choices=(
+        "← Back to Main Menu"
+        "0  (Disabled - No Shadows)"
+        "8  (Subtle Clean Shadow)"
+        "12 (Standard Nord Shadow)"
+        "18 (Deep Floating Shadow)"
+        "25 (Heavy Ambient Shadow)"
+        "🎯 Custom Range..."
+    )
+
+    local sub_msg=""
+    while true; do
+        clear
+        echo -e "${CYAN}${BOLD}── Window Shadow Size ──${NC}"
+        local cur_shadow
+        cur_shadow=$(grep -m1 -oP 'range\s*=\s*\K[0-9]+' "$HYPR_CONF" 2>/dev/null || echo "12")
+        echo -e "  Current Shadow Range: ${GREEN}$cur_shadow${NC}"
+        if [ -n "$sub_msg" ]; then
+            echo -e "  $sub_msg"
+        fi
+        echo -e "${DIM}  ───────────────────────────────────────────────────────────────────${NC}"
+
+        if command -v gum &>/dev/null && [ -t 0 ]; then
+            local picked
+            picked=$(gum choose --height=10 --cursor.foreground="#88c0d0" --header="Select shadow range (Enter to apply, stays in window):" "${choices[@]}")
+            [ -z "$picked" ] || [ "$picked" = "← Back to Main Menu" ] && break
+
+            local val=12
+            case "$picked" in
+                *"0  ("*) val=0 ;;
+                *"8  ("*) val=8 ;;
+                *"12 ("*) val=12 ;;
+                *"18 ("*) val=18 ;;
+                *"25 ("*) val=25 ;;
+                "🎯 Custom Range...")
+                    val=$(gum input --placeholder "12" --prompt "Shadow Range (0-30) > ")
+                    ;;
+            esac
+
+            if [ -n "$val" ]; then
+                set_shadow "$val" >/dev/null 2>&1
+                sub_msg="${GREEN}✔ Applied shadow:${NC} range $val"
+                LAST_MSG="${GREEN}✔ Window shadow range applied:${NC} $val"
+            fi
+        else
+            echo "0) ← Back to Main Menu"
+            echo "1) 0 (Disabled)"
+            echo "2) 8 (Subtle)"
+            echo "3) 12 (Default)"
+            echo "4) 18 (Deep)"
+            read -r -p "Choose shadow range [0-4]: " opt
+            [ "$opt" = "0" ] || [ "$opt" = "b" ] || [ -z "$opt" ] && break
+            case "$opt" in
+                1) set_shadow 0 ;;
+                2) set_shadow 8 ;;
+                3) set_shadow 12 ;;
+                4) set_shadow 18 ;;
+            esac
+        fi
+    done
+}
+
+menu_shadow_color() {
+    local choices=(
+        "← Back to Main Menu"
+        "🌑 Charcoal Dark     (#2e3440 - Default Nord)"
+        "🖤 Pitch Black        (#000000)"
+        "❄️  Frost Blue Glow    (#88c0d0)"
+        "🌿 Aurora Green Glow  (#a3be8c)"
+        "🍋 Aurora Yellow Glow (#ebcb8b)"
+        "🍊 Aurora Orange Glow (#d08770)"
+        "🍓 Aurora Red Glow    (#bf616a)"
+        "🍇 Purple Glow        (#b48ead)"
+        "🌸 Sakura Pink Glow   (#f5c2e7)"
+        "⚡ Cyberpunk Glow     (#00f0ff)"
+        "🎯 Custom Hex Code..."
+    )
+
+    local sub_msg=""
+    while true; do
+        clear
+        echo -e "${CYAN}${BOLD}── Window Shadow Color ──${NC}"
+        local cur_sc
+        cur_sc=$(grep -m1 -oP 'shadow\s*=\s*\{.*color\s*=\s*"rgba\(\K[0-9a-fA-F]{6}' "$HYPR_CONF" 2>/dev/null || echo "2e3440")
+        echo -e "  Current Shadow Color: ${GREEN}#$cur_sc${NC}"
+        if [ -n "$sub_msg" ]; then
+            echo -e "  $sub_msg"
+        fi
+        echo -e "${DIM}  ───────────────────────────────────────────────────────────────────${NC}"
+
+        if command -v gum &>/dev/null && [ -t 0 ]; then
+            local picked
+            picked=$(gum choose --height=12 --cursor.foreground="#88c0d0" --header="Select shadow color (Enter to apply, stays in window):" "${choices[@]}")
+            [ -z "$picked" ] || [ "$picked" = "← Back to Main Menu" ] && break
+
+            local hex=""
+            case "$picked" in
+                *"#2e3440"*) hex="#2e3440" ;;
+                *"#000000"*) hex="#000000" ;;
+                *"#88c0d0"*) hex="#88c0d0" ;;
+                *"#a3be8c"*) hex="#a3be8c" ;;
+                *"#ebcb8b"*) hex="#ebcb8b" ;;
+                *"#d08770"*) hex="#d08770" ;;
+                *"#bf616a"*) hex="#bf616a" ;;
+                *"#b48ead"*) hex="#b48ead" ;;
+                *"#f5c2e7"*) hex="#f5c2e7" ;;
+                *"#00f0ff"*) hex="#00f0ff" ;;
+                "🎯 Custom Hex Code...")
+                    hex=$(gum input --placeholder "#2e3440" --prompt "Shadow Color > ")
+                    ;;
+            esac
+
+            if [ -n "$hex" ]; then
+                set_shadow_color "$hex" >/dev/null 2>&1
+                sub_msg="${GREEN}✔ Applied shadow color:${NC} $hex"
+                LAST_MSG="${GREEN}✔ Shadow color applied:${NC} $hex"
+            fi
+        else
+            echo "0) ← Back to Main Menu"
+            echo "1) #2e3440 (Charcoal)"
+            echo "2) #000000 (Black)"
+            echo "3) #88c0d0 (Frost Blue Glow)"
+            read -r -p "Choose color [0-3]: " opt
+            [ "$opt" = "0" ] || [ "$opt" = "b" ] || [ -z "$opt" ] && break
+            case "$opt" in
+                1) set_shadow_color "#2e3440" ;;
+                2) set_shadow_color "#000000" ;;
+                3) set_shadow_color "#88c0d0" ;;
+            esac
+        fi
+    done
+}
+
+menu_radius() {
+    local choices=(
+        "← Back to Main Menu"
+        "0 px  (Sharp Square Corners)"
+        "4 px  (Subtle Curved Corners)"
+        "8 px  (Standard Nord Radius - Default)"
+        "12 px (Smooth Rounded Corners)"
+        "16 px (Modern Rounded Corners)"
+        "20 px (Deep Rounded Corners)"
+        "25 px (Pill / Bubble Curves)"
+        "🎯 Custom radius..."
+    )
+
+    local sub_msg=""
+    while true; do
+        clear
+        echo -e "${CYAN}${BOLD}── Window Corner Radius ──${NC}"
+        local cur_radius
+        cur_radius=$(grep -m1 -oP '^\s*rounding\s*=\s*\K[0-9]+' "$HYPR_CONF" 2>/dev/null || echo "8")
+        echo -e "  Current Radius: ${GREEN}${cur_radius}px${NC}"
+        if [ -n "$sub_msg" ]; then
+            echo -e "  $sub_msg"
+        fi
+        echo -e "${DIM}  ───────────────────────────────────────────────────────────────────${NC}"
+
+        if command -v gum &>/dev/null && [ -t 0 ]; then
+            local picked
+            picked=$(gum choose --height=11 --cursor.foreground="#88c0d0" --header="Select corner radius (Enter to apply, stays in window):" "${choices[@]}")
+            [ -z "$picked" ] || [ "$picked" = "← Back to Main Menu" ] && break
+
+            local val=8
+            case "$picked" in
+                *"0 px"*) val=0 ;;
+                *"4 px"*) val=4 ;;
+                *"8 px"*) val=8 ;;
+                *"12 px"*) val=12 ;;
+                *"16 px"*) val=16 ;;
+                *"20 px"*) val=20 ;;
+                *"25 px"*) val=25 ;;
+                "🎯 Custom radius...")
+                    val=$(gum input --placeholder "8" --prompt "Corner Radius (0-40) > ")
+                    ;;
+            esac
+
+            if [ -n "$val" ]; then
+                set_radius "$val" >/dev/null 2>&1
+                sub_msg="${GREEN}✔ Applied radius:${NC} ${val}px"
+                LAST_MSG="${GREEN}✔ Window radius applied:${NC} ${val}px"
+            fi
+        else
+            echo "0) ← Back to Main Menu"
+            echo "1) 0 px (Sharp Square)"
+            echo "2) 4 px (Subtle)"
+            echo "3) 8 px (Standard Nord)"
+            echo "4) 12 px (Smooth)"
+            echo "5) 16 px (Modern)"
+            echo "6) 20 px (Deep)"
+            read -r -p "Choose radius [0-6]: " opt
+            [ "$opt" = "0" ] || [ "$opt" = "b" ] || [ -z "$opt" ] && break
+            case "$opt" in
+                1) set_radius 0 ;;
+                2) set_radius 4 ;;
+                3) set_radius 8 ;;
+                4) set_radius 12 ;;
+                5) set_radius 16 ;;
+                6) set_radius 20 ;;
+            esac
+        fi
+    done
+}
+
+menu_animation() {
+    local sub_msg=""
+    while true; do
+        clear
+        echo -e "${CYAN}${BOLD}── Window Animations & Effects ──${NC}"
+        local cur_effect cur_speed cur_enabled
+        cur_effect=$(cat "$HOME/.config/animation_preset" 2>/dev/null || echo "smooth")
+        cur_speed=$(cat "$HOME/.config/animation_speed" 2>/dev/null || echo "5")
+        cur_enabled=$(grep -m1 -oP 'animations\s*=\s*\{.*enabled\s*=\s*\K(true|false)' "$HYPR_CONF" 2>/dev/null || echo "true")
+
+        local status_str="${GREEN}Enabled${NC}"
+        [ "$cur_enabled" = "false" ] || [ "$cur_effect" = "disabled" ] && status_str="${YELLOW}Disabled (Instant 0ms)${NC}"
+
+        local ms_label
+        ms_label=$(awk "BEGIN {printf \"%dms\", $cur_speed * 100}")
+
+        echo -e "  Effect: ${GREEN}$cur_effect${NC}    Speed: ${GREEN}$cur_speed ($ms_label)${NC}    Status: $status_str"
+        if [ -n "$sub_msg" ]; then
+            echo -e "  $sub_msg"
+        fi
+        echo -e "${DIM}  ───────────────────────────────────────────────────────────────────${NC}"
+
+        local choices=(
+            "← Back to Main Menu"
+            "✨ Choose Animation Effect..."
+            "⚡ Choose Animation Speed..."
+            "🫧 Preset: Smooth & Silky   (Smooth Popin, Speed 5 - macOS Fluid)"
+            "🎈 Preset: Bouncy & Spring  (Playful Bounce, Speed 5 - Modern)"
+            "🚀 Preset: Elastic Jelly    (Spring Popin, Speed 6 - Lively)"
+            "🌊 Preset: Silky Slide      (Smooth Slide, Speed 5 - Clean)"
+            "⚡ Preset: Fast & Snappy    (Instant Popin, Speed 3 - Crisp)"
+            "🚫 Preset: Disable (Instant 0ms)"
+        )
+
+        if command -v gum &>/dev/null && [ -t 0 ]; then
+            local picked
+            picked=$(gum choose --height=12 --cursor.foreground="#88c0d0" --header="Select animation option (Enter to apply, stays in window):" "${choices[@]}")
+            [ -z "$picked" ] || [ "$picked" = "← Back to Main Menu" ] && break
+
+            case "$picked" in
+                *"Choose Animation Effect..."*)
+                    local fx_choices=(
+                        "🫧 Smooth Fluid   (Natural Deceleration - Popin 80%)"
+                        "🎈 Spring Bounce  (Playful Overshoot - Popin 75%)"
+                        "🚀 Elastic Jelly  (Lively Spring Pop - Popin 65%)"
+                        "🌊 Silky Slide    (Horizontal Smooth Slide)"
+                        "⚡ Snappy & Fast  (Ultra Quick Pop - Popin 88%)"
+                        "🚫 Disabled       (Instant 0ms Latency)"
+                        "← Cancel"
+                    )
+                    local sel_fx
+                    sel_fx=$(gum choose --height=10 --cursor.foreground="#88c0d0" --header="Choose window open effect:" "${fx_choices[@]}")
+                    if [ -n "$sel_fx" ] && [ "$sel_fx" != "← Cancel" ]; then
+                        local fx="smooth"
+                        case "$sel_fx" in
+                            *"Smooth"*) fx="smooth" ;;
+                            *"Bounce"*) fx="bouncy" ;;
+                            *"Jelly"*) fx="jelly" ;;
+                            *"Slide"*) fx="slide" ;;
+                            *"Snappy"*) fx="snappy" ;;
+                            *"Disabled"*) fx="disabled" ;;
+                        esac
+                        set_animation "$fx" "$cur_speed" >/dev/null 2>&1
+                        sub_msg="${GREEN}✔ Applied effect:${NC} $fx"
+                        LAST_MSG="${GREEN}✔ Window animation effect:${NC} $fx"
+                    fi
+                    ;;
+                *"Choose Animation Speed..."*)
+                    local spd_choices=(
+                        "2  (200ms - Ultra Fast / Snappy)"
+                        "3  (300ms - Fast & Responsive)"
+                        "4  (400ms - Crisp & Natural)"
+                        "5  (500ms - Smooth & Balanced - Default)"
+                        "6  (600ms - Silky Smooth)"
+                        "8  (800ms - Relaxed / Cinematic)"
+                        "10 (1000ms - Slow Showcase)"
+                        "🎯 Custom speed number..."
+                        "← Cancel"
+                    )
+                    local sel_spd
+                    sel_spd=$(gum choose --height=11 --cursor.foreground="#88c0d0" --header="Choose animation speed / duration:" "${spd_choices[@]}")
+                    if [ -n "$sel_spd" ] && [ "$sel_spd" != "← Cancel" ]; then
+                        local spd=5
+                        case "$sel_spd" in
+                            *"2  ("*) spd=2 ;;
+                            *"3  ("*) spd=3 ;;
+                            *"4  ("*) spd=4 ;;
+                            *"5  ("*) spd=5 ;;
+                            *"6  ("*) spd=6 ;;
+                            *"8  ("*) spd=8 ;;
+                            *"10 ("*) spd=10 ;;
+                            "🎯 Custom speed number...")
+                                spd=$(gum input --placeholder "5" --prompt "Speed in deciseconds (1-15) > ")
+                                ;;
+                        esac
+                        if [ -n "$spd" ]; then
+                            set_animation "$cur_effect" "$spd" >/dev/null 2>&1
+                            local ms=$(( ${spd%.*} * 100 ))
+                            sub_msg="${GREEN}✔ Applied speed:${NC} $spd (${ms}ms)"
+                            LAST_MSG="${GREEN}✔ Window animation speed:${NC} $spd"
+                        fi
+                    fi
+                    ;;
+                *"Smooth & Silky"*)
+                    set_animation "smooth" 5 >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied preset:${NC} Smooth & Silky (speed: 5)"
+                    LAST_MSG="${GREEN}✔ Animation preset applied:${NC} Smooth & Silky"
+                    ;;
+                *"Bouncy & Spring"*)
+                    set_animation "bouncy" 5 >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied preset:${NC} Bouncy & Spring (speed: 5)"
+                    LAST_MSG="${GREEN}✔ Animation preset applied:${NC} Bouncy & Spring"
+                    ;;
+                *"Elastic Jelly"*)
+                    set_animation "jelly" 6 >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied preset:${NC} Elastic Jelly (speed: 6)"
+                    LAST_MSG="${GREEN}✔ Animation preset applied:${NC} Elastic Jelly"
+                    ;;
+                *"Silky Slide"*)
+                    set_animation "slide" 5 >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied preset:${NC} Silky Slide (speed: 5)"
+                    LAST_MSG="${GREEN}✔ Animation preset applied:${NC} Silky Slide"
+                    ;;
+                *"Fast & Snappy"*)
+                    set_animation "snappy" 3 >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied preset:${NC} Fast & Snappy (speed: 3)"
+                    LAST_MSG="${GREEN}✔ Animation preset applied:${NC} Fast & Snappy"
+                    ;;
+                *"Disable"*)
+                    set_animation "disabled" 5 >/dev/null 2>&1
+                    sub_msg="${YELLOW}✔ Animations disabled (instant mode)${NC}"
+                    LAST_MSG="${YELLOW}✔ Animations disabled${NC}"
+                    ;;
+            esac
+        else
+            echo "0) ← Back to Main Menu"
+            echo "1) Preset: Smooth & Silky (Speed 5)"
+            echo "2) Preset: Bouncy & Spring (Speed 5)"
+            echo "3) Preset: Elastic Jelly (Speed 6)"
+            echo "4) Preset: Silky Slide (Speed 5)"
+            echo "5) Preset: Fast & Snappy (Speed 3)"
+            echo "6) Disable Animations"
+            read -r -p "Choose animation option [0-6]: " opt
+            [ "$opt" = "0" ] || [ "$opt" = "b" ] || [ -z "$opt" ] && break
+            case "$opt" in
+                1) set_animation "smooth" 5 ;;
+                2) set_animation "bouncy" 5 ;;
+                3) set_animation "jelly" 6 ;;
+                4) set_animation "slide" 5 ;;
+                5) set_animation "snappy" 3 ;;
+                6) set_animation "disabled" ;;
+            esac
+        fi
+    done
+}
+
+menu_navbar() {
+    local sub_msg=""
+    while true; do
+        clear
+        echo -e "${CYAN}${BOLD}── Top Bar / Navbar (Waybar) ──${NC}"
+        local cur_theme cur_pos cur_h
+        cur_theme=$(cat "$WAYBAR_THEME_FILE" 2>/dev/null || echo "transparent")
+        cur_pos=$(grep -m1 -oP '"position":\s*"\K[^"]+' "$WAYBAR_CONF" 2>/dev/null || echo "top")
+        cur_h=$(grep -m1 -oP '"height":\s*\K[0-9]+' "$WAYBAR_CONF" 2>/dev/null || echo "34")
+
+        echo -e "  Theme:    ${GREEN}$cur_theme${NC}    Position: ${GREEN}$cur_pos${NC}    Height: ${GREEN}${cur_h}px${NC}"
+        if [ -n "$sub_msg" ]; then
+            echo -e "  $sub_msg"
+        fi
+        echo -e "${DIM}  ───────────────────────────────────────────────────────────────────${NC}"
+
+        local cur_nav_mode
+        cur_nav_mode=$(cat "$HOME/.config/navbar_color_mode" 2>/dev/null || echo "accent")
+        local choices=(
+            "← Back to Main Menu"
+            "🎨 Navbar Color Mode: [Active: $cur_nav_mode] (Accent / Monochrome / Normal / Adaptive)"
+            "🧊 Preset: Transparent Minimalist (Invisible Bar Background - Original)"
+            "🌌 Preset: Floating Frosted Island (Glass Modules & Pill Badges)"
+            "🍬 Preset: Vibrant Candy Pills    (Pastel Module Boxes)"
+            "📦 Preset: Connected Top Panel    (Full-Width Solid Bar)"
+            "🖤 Preset: Stealth Obsidian       (Matte Black Minimalist)"
+            "↕️  Change Position (Top / Bottom)"
+            "📏 Change Bar Height (28px Compact, 34px Standard, 40px Spacious)"
+            "🔄 Restart Waybar"
+        )
+
+        if command -v gum &>/dev/null && [ -t 0 ]; then
+            local picked
+            picked=$(gum choose --height=12 --cursor.foreground="#88c0d0" --header="Select navbar option (Enter to apply, stays in window):" "${choices[@]}")
+            [ -z "$picked" ] || [ "$picked" = "← Back to Main Menu" ] && break
+
+            case "$picked" in
+                *"Navbar Color Mode"*)
+                    local col_choices=(
+                        "🎯 Accent Matched (RPM, Brightness & WiFi match system accent)"
+                        "🌟 Unified Monochrome (Make all modules match system accent)"
+                        "🍬 Normal (Reset to classic candy pastel defaults)"
+                        "🤖 Auto-detect Adaptive Palette (Detect best contrasting color from wallpaper)"
+                        "← Cancel"
+                    )
+                    local sel_col
+                    sel_col=$(gum choose --height=8 --cursor.foreground="#88c0d0" --header="Select navbar color mode:" "${col_choices[@]}")
+                    if [ -n "$sel_col" ] && [ "$sel_col" != "← Cancel" ]; then
+                        case "$sel_col" in
+                            *"Accent Matched"*)
+                                /home/wassim/.local/bin/waybar-colors accent
+                                sub_msg="${GREEN}✔ Applied:${NC} Accent Matched (RPM, Brightness, WiFi match accent)"
+                                ;;
+                            *"Unified Monochrome"*)
+                                /home/wassim/.local/bin/waybar-colors monochrome
+                                sub_msg="${GREEN}✔ Applied:${NC} Unified Monochrome (All modules same accent)"
+                                ;;
+                            *"Normal"*)
+                                /home/wassim/.local/bin/waybar-colors normal
+                                sub_msg="${GREEN}✔ Applied:${NC} Classic Candy Pastel Defaults"
+                                ;;
+                            *"Auto-detect Adaptive"*)
+                                /home/wassim/.local/bin/waybar-colors adaptive
+                                sub_msg="${GREEN}✔ Applied:${NC} Auto-detected High-Contrast Wallpaper Palette"
+                                ;;
+                        esac
+                    fi
+                    ;;
+                *"Transparent Minimalist"*)
+                    set_navbar_theme "transparent" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied theme:${NC} Transparent Minimalist"
+                    LAST_MSG="${GREEN}✔ Navbar theme:${NC} Transparent Minimalist"
+                    ;;
+                *"Floating Frosted Island"*)
+                    set_navbar_theme "floating-glass" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied theme:${NC} Floating Frosted Island"
+                    LAST_MSG="${GREEN}✔ Navbar theme:${NC} Floating Frosted Island"
+                    ;;
+                *"Vibrant Candy Pills"*)
+                    set_navbar_theme "candy-pills" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied theme:${NC} Vibrant Candy Pills"
+                    LAST_MSG="${GREEN}✔ Navbar theme:${NC} Vibrant Candy Pills"
+                    ;;
+                *"Connected Top Panel"*)
+                    set_navbar_theme "connected-panel" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied theme:${NC} Connected Top Panel"
+                    LAST_MSG="${GREEN}✔ Navbar theme:${NC} Connected Top Panel"
+                    ;;
+                *"Stealth Obsidian"*)
+                    set_navbar_theme "stealth-dark" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied theme:${NC} Stealth Obsidian"
+                    LAST_MSG="${GREEN}✔ Navbar theme:${NC} Stealth Obsidian"
+                    ;;
+                *"Change Position"*)
+                    local pos_choices=("Top (Standard)" "Bottom (Dock style)" "← Cancel")
+                    local sel_pos
+                    sel_pos=$(gum choose --height=6 --cursor.foreground="#88c0d0" --header="Select bar position:" "${pos_choices[@]}")
+                    if [ -n "$sel_pos" ] && [ "$sel_pos" != "← Cancel" ]; then
+                        local p="top"
+                        [[ "$sel_pos" == *"Bottom"* ]] && p="bottom"
+                        set_navbar_position "$p" >/dev/null 2>&1
+                        sub_msg="${GREEN}✔ Position set to:${NC} $p"
+                        LAST_MSG="${GREEN}✔ Navbar position:${NC} $p"
+                    fi
+                    ;;
+                *"Change Bar Height"*)
+                    local h_choices=(
+                        "28 px (Compact & Thin)"
+                        "34 px (Standard Default)"
+                        "40 px (Spacious)"
+                        "Custom height..."
+                        "← Cancel"
+                    )
+                    local sel_h
+                    sel_h=$(gum choose --height=8 --cursor.foreground="#88c0d0" --header="Select bar height:" "${h_choices[@]}")
+                    if [ -n "$sel_h" ] && [ "$sel_h" != "← Cancel" ]; then
+                        local val=34
+                        case "$sel_h" in
+                            *"28 px"*) val=28 ;;
+                            *"34 px"*) val=34 ;;
+                            *"40 px"*) val=40 ;;
+                            "Custom height...")
+                                val=$(gum input --placeholder "34" --prompt "Height in px (20-70) > ")
+                                ;;
+                        esac
+                        if [ -n "$val" ]; then
+                            set_navbar_height "$val" >/dev/null 2>&1
+                            sub_msg="${GREEN}✔ Height set to:${NC} ${val}px"
+                            LAST_MSG="${GREEN}✔ Navbar height:${NC} ${val}px"
+                        fi
+                    fi
+                    ;;
+                *"Restart Waybar"*)
+                    killall waybar 2>/dev/null || true
+                    sleep 0.2
+                    hyprctl eval 'hl.exec_cmd("waybar")' >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Waybar restarted successfully${NC}"
+                    ;;
+            esac
+        else
+            echo "0) ← Back to Main Menu"
+            echo "1) Preset: Transparent Minimalist"
+            echo "2) Preset: Floating Frosted Island"
+            echo "3) Preset: Vibrant Candy Pills"
+            echo "4) Preset: Connected Top Panel"
+            echo "5) Preset: Stealth Obsidian"
+            echo "6) Change Position (top/bottom)"
+            echo "7) Change Height"
+            echo "8) Restart Waybar"
+            read -r -p "Choose option [0-8]: " opt
+            [ "$opt" = "0" ] || [ "$opt" = "b" ] || [ -z "$opt" ] && break
+            case "$opt" in
+                1) set_navbar_theme "transparent" ;;
+                2) set_navbar_theme "floating-glass" ;;
+                3) set_navbar_theme "candy-pills" ;;
+                4) set_navbar_theme "connected-panel" ;;
+                5) set_navbar_theme "stealth-dark" ;;
+                6) [ "$cur_pos" = "top" ] && set_navbar_position "bottom" || set_navbar_position "top" ;;
+                7) set_navbar_height 34 ;;
+                8) killall waybar; sleep 0.2; hyprctl eval 'hl.exec_cmd("waybar")' ;;
+            esac
+        fi
+    done
+}
+
+menu_sddm_theme() {
+    local sub_msg=""
+    while true; do
+        clear
+        echo -e "${CYAN}${BOLD}── SDDM Login Screen Theme ──${NC}"
+        local cur_theme cur_variant
+        cur_theme=$(cat "$SDDM_THEME_FILE" 2>/dev/null || echo "sddm-astronaut-theme")
+        cur_variant=$(cat "$SDDM_VARIANT_FILE" 2>/dev/null || echo "astronaut")
+
+        if [ "$cur_theme" = "sddm-astronaut-theme" ]; then
+            echo -e "  Active SDDM Theme: ${GREEN}${BOLD}$cur_variant${NC} ${DIM}(Astronaut Variant)${NC}"
+        else
+            echo -e "  Active SDDM Theme: ${GREEN}${BOLD}$cur_theme${NC}"
+        fi
+        echo -e "  Greeter Engine:    ${CYAN}sddm-greeter-qt6 (Qt6 native)${NC}"
+        echo -e "  Auto-Preview:      ${GREEN}Enabled (4s live preview on selection)${NC}"
+        if [ -n "$sub_msg" ]; then
+            echo -e "  $sub_msg"
+        fi
+        echo -e "${DIM}  ───────────────────────────────────────────────────────────────────${NC}"
+
+        local choices=(
+            "← Back to Main Menu"
+            "🔮 Nebula                   (Futuristic Glassmorphism / Modern Qt6)"
+            "🔴 Phantom Red              (Crimson Neon Lockscreen / Modern Qt6)"
+            "🟢 GreenShift               (Emerald Matrix Cyber Glow / Modern Qt6)"
+            "🟠 OrangeShift              (Amber Sunset Twilight / Modern Qt6)"
+            "✨ Simple SDDM 2            (JaKooLit Clean Glass Minimal / Hyprland)"
+            "🌌 LTM Night                (Procedural Dark Glow Shaders / Hyprland)"
+            "🌅 Golden Horizon           (Warm Dusk Minimalist / Modern Qt6)"
+            "🌃 Midnight Current         (Deep Navy Electric Blue / Modern Qt6)"
+            "⚡ Cyberpunk                (Neon Cityscape / Astronaut)"
+            "🌌 Black Hole               (Deep Space Gargantua / Astronaut)"
+            "🌸 Pixel Sakura             (Animated Cherry Blossom / Astronaut)"
+            "🎨 Hyprland Kath            (Nord Artistic Minimal / Astronaut)"
+            "🏹 Arch Linux Simple        (Clean Minimal Arch Linux Qt6 Theme)"
+            "🚀 Classic Astronaut        (Modern Dark Space / Astronaut)"
+            "💻 Post-Apocalyptic Hacker  (Matrix Cyber Terminal / Astronaut)"
+            "⛩️  Japanese Aesthetic       (Kanji Tokyo Neon / Astronaut)"
+            "🐶 Jake the Dog             (Adventure Animated / Astronaut)"
+            "🌿 Purple Leaves            (Deep Violet Ambient / Astronaut)"
+            "🌸 Pixel Sakura Static      (Static Sakura Wallpaper / Astronaut)"
+            "🌊 Maldives                 (Clean Photo Landscape Base Theme)"
+            "🌬️  Breeze                   (Official KDE Clean Minimalist)"
+            "🏛️  Elarun                   (Heritage SDDM Base Theme)"
+            "🌸 Maya                     (Soft Rounded Base Theme)"
+            "👁️  Preview Current Theme    (Manual 6s Window)"
+        )
+
+        if command -v gum &>/dev/null && [ -t 0 ]; then
+            local picked
+            picked=$(gum choose --height=18 --cursor.foreground="#88c0d0" --header="Select SDDM Theme (Enter to apply with live auto-preview):" "${choices[@]}")
+            [ -z "$picked" ] || [ "$picked" = "← Back to Main Menu" ] && break
+
+            case "$picked" in
+                *"Nebula"*)
+                    set_sddm_theme "nebula" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Nebula (Glassmorphism)"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Nebula"
+                    preview_sddm 4
+                    ;;
+                *"Phantom Red"*)
+                    set_sddm_theme "phantom-red" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Phantom Red"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Phantom Red"
+                    preview_sddm 4
+                    ;;
+                *"GreenShift"*)
+                    set_sddm_theme "greenshift" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} GreenShift"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} GreenShift"
+                    preview_sddm 4
+                    ;;
+                *"OrangeShift"*)
+                    set_sddm_theme "orangeshift" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} OrangeShift"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} OrangeShift"
+                    preview_sddm 4
+                    ;;
+                *"Simple SDDM 2"*)
+                    set_sddm_theme "simple-sddm-2" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Simple SDDM 2 (JaKooLit)"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Simple SDDM 2"
+                    preview_sddm 4
+                    ;;
+                *"LTM Night"*)
+                    set_sddm_theme "ltmnight" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} LTM Night (Shaders)"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} LTM Night"
+                    preview_sddm 4
+                    ;;
+                *"Golden Horizon"*)
+                    set_sddm_theme "golden-horizon" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Golden Horizon"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Golden Horizon"
+                    preview_sddm 4
+                    ;;
+                *"Midnight Current"*)
+                    set_sddm_theme "midnight-current" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Midnight Current"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Midnight Current"
+                    preview_sddm 4
+                    ;;
+                *"Cyberpunk"*)
+                    set_sddm_theme "cyberpunk" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Cyberpunk"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Cyberpunk"
+                    preview_sddm 4
+                    ;;
+                *"Black Hole"*)
+                    set_sddm_theme "black_hole" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Black Hole"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Black Hole"
+                    preview_sddm 4
+                    ;;
+                *"Pixel Sakura Static"*)
+                    set_sddm_theme "pixel_sakura_static" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Pixel Sakura (Static)"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Pixel Sakura (Static)"
+                    preview_sddm 4
+                    ;;
+                *"Pixel Sakura"*)
+                    set_sddm_theme "pixel_sakura" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Pixel Sakura"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Pixel Sakura"
+                    preview_sddm 4
+                    ;;
+                *"Hyprland Kath"*)
+                    set_sddm_theme "hyprland_kath" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Hyprland Kath"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Hyprland Kath"
+                    preview_sddm 4
+                    ;;
+                *"Arch Linux Simple"*)
+                    set_sddm_theme "archlinux-simple" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Arch Linux Simple"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Arch Linux Simple"
+                    preview_sddm 4
+                    ;;
+                *"Classic Astronaut"*)
+                    set_sddm_theme "astronaut" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Classic Astronaut"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Classic Astronaut"
+                    preview_sddm 4
+                    ;;
+                *"Post-Apocalyptic Hacker"*)
+                    set_sddm_theme "post-apocalyptic_hacker" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Hacker Terminal"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Hacker Terminal"
+                    preview_sddm 4
+                    ;;
+                *"Japanese Aesthetic"*)
+                    set_sddm_theme "japanese_aesthetic" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Japanese Aesthetic"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Japanese Aesthetic"
+                    preview_sddm 4
+                    ;;
+                *"Jake the Dog"*)
+                    set_sddm_theme "jake_the_dog" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Jake the Dog"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Jake the Dog"
+                    preview_sddm 4
+                    ;;
+                *"Purple Leaves"*)
+                    set_sddm_theme "purple_leaves" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Purple Leaves"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Purple Leaves"
+                    preview_sddm 4
+                    ;;
+                *"Maldives"*)
+                    set_sddm_theme "maldives" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Maldives"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Maldives"
+                    preview_sddm 4
+                    ;;
+                *"Breeze"*)
+                    set_sddm_theme "breeze" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Breeze"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Breeze"
+                    preview_sddm 4
+                    ;;
+                *"Elarun"*)
+                    set_sddm_theme "elarun" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Elarun"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Elarun"
+                    preview_sddm 4
+                    ;;
+                *"Maya"*)
+                    set_sddm_theme "maya" >/dev/null 2>&1
+                    sub_msg="${GREEN}✔ Applied SDDM Theme:${NC} Maya"
+                    LAST_MSG="${GREEN}✔ SDDM Theme set to:${NC} Maya"
+                    preview_sddm 4
+                    ;;
+                *"Preview"*)
+                    preview_sddm 6
+                    ;;
+            esac
+        else
+            echo "0) ← Back to Main Menu"
+            echo "1) 🔮 Nebula (Glassmorphism)"
+            echo "2) 🔴 Phantom Red"
+            echo "3) 🟢 GreenShift"
+            echo "4) 🟠 OrangeShift"
+            echo "5) ✨ Simple SDDM 2 (JaKooLit)"
+            echo "6) 🌌 LTM Night (Shaders)"
+            echo "7) 🌅 Golden Horizon"
+            echo "8) 🌃 Midnight Current"
+            echo "9) ⚡ Cyberpunk"
+            echo "10) 🌌 Black Hole"
+            echo "11) 🌸 Pixel Sakura"
+            echo "12) 🎨 Hyprland Kath"
+            echo "13) 🏹 Arch Linux Simple"
+            echo "14) 🚀 Classic Astronaut"
+            echo "15) 💻 Post-Apocalyptic Hacker"
+            echo "16) ⛩️  Japanese Aesthetic"
+            echo "17) 🌊 Maldives"
+            echo "18) 🌬️ Breeze"
+            echo "19) 👁️ Preview Login Screen"
+            read -r -p "Choose SDDM theme [0-19]: " opt
+            [ "$opt" = "0" ] || [ "$opt" = "b" ] || [ -z "$opt" ] && break
+            case "$opt" in
+                1) set_sddm_theme "nebula"; preview_sddm 4 ;;
+                2) set_sddm_theme "phantom-red"; preview_sddm 4 ;;
+                3) set_sddm_theme "greenshift"; preview_sddm 4 ;;
+                4) set_sddm_theme "orangeshift"; preview_sddm 4 ;;
+                5) set_sddm_theme "simple-sddm-2"; preview_sddm 4 ;;
+                6) set_sddm_theme "ltmnight"; preview_sddm 4 ;;
+                7) set_sddm_theme "golden-horizon"; preview_sddm 4 ;;
+                8) set_sddm_theme "midnight-current"; preview_sddm 4 ;;
+                9) set_sddm_theme "cyberpunk"; preview_sddm 4 ;;
+                10) set_sddm_theme "black_hole"; preview_sddm 4 ;;
+                11) set_sddm_theme "pixel_sakura"; preview_sddm 4 ;;
+                12) set_sddm_theme "hyprland_kath"; preview_sddm 4 ;;
+                13) set_sddm_theme "archlinux-simple"; preview_sddm 4 ;;
+                14) set_sddm_theme "astronaut"; preview_sddm 4 ;;
+                15) set_sddm_theme "post-apocalyptic_hacker"; preview_sddm 4 ;;
+                16) set_sddm_theme "japanese_aesthetic"; preview_sddm 4 ;;
+                17) set_sddm_theme "maldives"; preview_sddm 4 ;;
+                18) set_sddm_theme "breeze"; preview_sddm 4 ;;
+                19) preview_sddm 6 ;;
+            esac
+        fi
+    done
+}
+
+menu_sddm_wallpaper() {
+    local sub_msg=""
+    while true; do
+        clear
+        echo -e "${CYAN}${BOLD}── SDDM Login Screen Wallpaper ──${NC}"
+        local cur_theme cur_variant cur_wp
+        cur_theme=$(cat "$SDDM_THEME_FILE" 2>/dev/null || echo "sddm-astronaut-theme")
+        cur_variant=$(cat "$SDDM_VARIANT_FILE" 2>/dev/null || echo "astronaut")
+        cur_wp=$(cat "$SDDM_WALLPAPER_FILE" 2>/dev/null | xargs basename 2>/dev/null || echo "custom_bg.png")
+
+        echo -e "  Active Theme:   ${GREEN}$cur_theme${NC} ${cur_variant:+(variant: $cur_variant)}"
+        echo -e "  SDDM Wallpaper: ${GREEN}$cur_wp${NC}"
+        if [ -n "$sub_msg" ]; then
+            echo -e "  $sub_msg"
+        fi
+        echo -e "${DIM}  ───────────────────────────────────────────────────────────────────${NC}"
+
+        local choices=(
+            "← Back to Main Menu"
+            "🔄 Sync SDDM Wallpaper with Current Desktop Wallpaper"
+            "🖼️  Choose SDDM Wallpaper from Gallery..."
+            "⌨️  Type or Paste SDDM Wallpaper Path..."
+            "👁️  Preview Login Screen (Opens 6s live window)"
+        )
+
+        if command -v gum &>/dev/null && [ -t 0 ]; then
+            local picked
+            picked=$(gum choose --height=9 --cursor.foreground="#88c0d0" --header="Select SDDM Wallpaper Option (Enter to apply, stays in window):" "${choices[@]}")
+            [ -z "$picked" ] || [ "$picked" = "← Back to Main Menu" ] && break
+
+            case "$picked" in
+                *"Sync SDDM Wallpaper"*)
+                    sync_sddm_wallpaper >/dev/null 2>&1
+                    local desk_wp
+                    desk_wp=$(grep -m1 "path =" "$HYPRPAPER_CONF" 2>/dev/null | awk -F'=' '{print $2}' | xargs basename 2>/dev/null)
+                    sub_msg="${GREEN}✔ Synced SDDM wallpaper with desktop:${NC} $desk_wp"
+                    LAST_MSG="${GREEN}✔ SDDM wallpaper synced:${NC} $desk_wp"
+                    ;;
+                *"Choose SDDM Wallpaper from Gallery"*)
+                    local wp_files=()
+                    local wp_paths=()
+                    while IFS= read -r f; do
+                        if [ -f "$f" ]; then
+                            wp_files+=("$(basename "$f")")
+                            wp_paths+=("$f")
+                        fi
+                    done < <(find "$HOME/Imágenes" "$HOME/Pictures" "$HOME/.config/hypr" -maxdepth 3 -type f \( -name "*.png" -o -name "*.jpg" -o -name "*.jpeg" -o -name "*.webp" \) 2>/dev/null | sort -u)
+
+                    local gallery_choices=("← Cancel")
+                    for w in "${wp_files[@]}"; do
+                        gallery_choices+=("🖼️  $w")
+                    done
+
+                    local sel_w
+                    sel_w=$(gum choose --height=14 --cursor.foreground="#88c0d0" --header="Select wallpaper for login screen:" "${gallery_choices[@]}")
+                    if [ -n "$sel_w" ] && [ "$sel_w" != "← Cancel" ]; then
+                        local fname="${sel_w#🖼️  }"
+                        for p in "${wp_paths[@]}"; do
+                            if [ "$(basename "$p")" = "$fname" ]; then
+                                set_sddm_wallpaper "$p" >/dev/null 2>&1
+                                sub_msg="${GREEN}✔ SDDM wallpaper set to:${NC} $fname"
+                                LAST_MSG="${GREEN}✔ SDDM wallpaper updated:${NC} $fname"
+                                break
+                            fi
+                        done
+                    fi
+                    ;;
+                *"Type or Paste SDDM Wallpaper Path"*)
+                    local sel
+                    sel=$(gum input --placeholder "/path/to/wallpaper.jpg" --prompt "SDDM Wallpaper Path > ")
+                    if [ -n "$sel" ] && [ -f "$sel" ]; then
+                        set_sddm_wallpaper "$sel" >/dev/null 2>&1
+                        sub_msg="${GREEN}✔ SDDM wallpaper set to:${NC} $(basename "$sel")"
+                        LAST_MSG="${GREEN}✔ SDDM wallpaper updated:${NC} $(basename "$sel")"
+                    elif [ -n "$sel" ]; then
+                        sub_msg="${RED}✘ File not found:${NC} $sel"
+                    fi
+                    ;;
+                *"Preview Login Screen"*)
+                    preview_sddm
+                    ;;
+            esac
+        else
+            echo "0) ← Back to Main Menu"
+            echo "1) Sync SDDM Wallpaper with Desktop"
+            echo "2) Preview Login Screen"
+            read -r -p "Choose option [0-2]: " opt
+            [ "$opt" = "0" ] || [ "$opt" = "b" ] || [ -z "$opt" ] && break
+            case "$opt" in
+                1) sync_sddm_wallpaper ;;
+                2) preview_sddm ;;
+            esac
+        fi
+    done
+}
+
+menu_sddm() {
+    menu_sddm_theme
+}
+
+# ------------------------------------------------------------------------------
+# 3. MAIN DASHBOARD LOOP (Stays in menu, updates live, exits via Exit option)
+# ------------------------------------------------------------------------------
+show_menu() {
+    while true; do
+        clear
+        echo -e "${CYAN}${BOLD}"
+        cat << "EOF"
+  ██████╗ ██╗ ██████╗███████╗
+  ██╔══██╗██║██╔════╝██╔════╝
+  ██████╔╝██║██║     █████╗  
+  ██╔══██╗██║██║     ██╔══╝  
+  ██║  ██║██║╚██████╗███████╗
+  ╚═╝  ╚═╝╚═╝ ╚═════╝╚══════╝
+      Desktop Customizer
+EOF
+        echo -e "${NC}"
+
+        # Live State Dashboard
+        local mode wp border opacity blur cursor size radius anim_fx anim_spd nav_t nav_p sddm_t sddm_v app_bg
+        mode=$(cat "$MODE_FILE" 2>/dev/null || echo "dark")
+        wp=$(grep -m1 "path =" "$HYPRPAPER_CONF" 2>/dev/null | awk -F'=' '{print $2}' | xargs basename 2>/dev/null || echo "default")
+        border=$(grep -m1 -oP 'active_border\s*=\s*"rgba\(\K[0-9a-fA-F]{6}' "$HYPR_CONF" 2>/dev/null || echo "88c0d0")
+        app_bg=$(get_current_app_bg)
+        opacity=$(grep -m1 -oP 'active_opacity\s*=\s*\K[0-9.]+' "$HYPR_CONF" 2>/dev/null || echo "1.0")
+        blur=$(grep -m1 -oP 'size\s*=\s*\K[0-9]+' "$HYPR_CONF" 2>/dev/null || echo "6")
+        cursor=$(grep -m1 -oP 'XCURSOR_THEME",\s*"\K[^"]+' "$HYPR_CONF" 2>/dev/null || echo "Simp1e-Nord-Darker-Hash")
+        size=$(grep -m1 -oP 'XCURSOR_SIZE",\s*"\K[0-9]+' "$HYPR_CONF" 2>/dev/null || echo "24")
+        radius=$(grep -m1 -oP '^\s*rounding\s*=\s*\K[0-9]+' "$HYPR_CONF" 2>/dev/null || echo "8")
+        anim_fx=$(cat "$HOME/.config/animation_preset" 2>/dev/null || echo "smooth")
+        anim_spd=$(cat "$HOME/.config/animation_speed" 2>/dev/null || echo "5")
+        nav_t=$(cat "$WAYBAR_THEME_FILE" 2>/dev/null || echo "transparent")
+        nav_p=$(grep -m1 -oP '"position":\s*"\K[^"]+' "$WAYBAR_CONF" 2>/dev/null || echo "top")
+        sddm_t=$(cat "$SDDM_THEME_FILE" 2>/dev/null || echo "sddm-astronaut-theme")
+        sddm_v=$(cat "$SDDM_VARIANT_FILE" 2>/dev/null || echo "astronaut")
+
+        [ "$mode" = "light" ] && mode_str="${YELLOW}☀️  Light${NC}" || mode_str="${BLUE}🌙 Dark${NC}"
+
+        echo -e "  Mode: $mode_str    Border: ${CYAN}#$border${NC}    AppBg: ${CYAN}$app_bg${NC}    Radius: ${CYAN}${radius}px${NC}    Anim: ${CYAN}$anim_fx (${anim_spd})${NC}"
+        echo -e "  Navbar: ${CYAN}$nav_t ($nav_p)${NC}    SDDM: ${CYAN}$sddm_t ($sddm_v)${NC}"
+        echo -e "  Blur: ${CYAN}$blur${NC}         Opacity: ${CYAN}$opacity${NC}        Cursor: ${CYAN}$cursor ($size px)${NC}"
+        echo -e "  Wallpaper: ${CYAN}$wp${NC}"
+        echo -e "${DIM}  ───────────────────────────────────────────────────────────────────${NC}"
+
+        if [ -n "$LAST_MSG" ]; then
+            echo -e "  $LAST_MSG"
+            echo ""
+            LAST_MSG=""
+        fi
+
+        if command -v gum &>/dev/null && [ -t 0 ]; then
+            local action
+            action=$(gum choose --height=20 --cursor.foreground="#88c0d0" \
+                "☀️   Switch to LIGHT Mode (Classroom / Daylight)" \
+                "🌙  Switch to DARK Mode (Night / Focus)" \
+                "🖼️   Change Wallpaper" \
+                "🎯  Auto-detect Best Accent Color from Wallpaper" \
+                "🎨  Change Accent Color (Borders, Clock, Title)" \
+                "🖥️   Change App/Terminal Background (File Explorer, Terminals, Rofi)" \
+                "🔘  Change Window Corner Radius" \
+                "✨  Change Window Animations & Effects" \
+                "🧭  Change Navbar / Top Bar (Waybar Themes & Position)" \
+                "🎨  Change SDDM Theme (Cyberpunk, Black Hole, Arch, Sakura...)" \
+                "🖼️   Change SDDM Wallpaper (Sync with Desktop / Image)" \
+                "🖱️   Change Cursor Theme" \
+                "📏  Change Cursor Size" \
+                "💧  Change Window Blur" \
+                "👻  Change Window Opacity / Transparency" \
+                "🌑  Change Window Shadow Size" \
+                "🌈  Change Window Shadow Color" \
+                "🔄  Reset to Nord Defaults" \
+                "🚪  Exit")
+
+            [ -z "$action" ] && break
+
+            case "$action" in
+                *"LIGHT"*)
+                    set_mode_light >/dev/null 2>&1
+                    LAST_MSG="${GREEN}✔ Switched entire system to Light Mode${NC}"
+                    ;;
+                *"DARK"*)
+                    set_mode_dark >/dev/null 2>&1
+                    LAST_MSG="${GREEN}✔ Switched entire system to Dark Mode${NC}"
+                    ;;
+                *"Change Wallpaper"*)
+                    menu_wallpaper
+                    ;;
+                *"Auto-detect"*)
+                    local best_c
+                    best_c=$(detect_wallpaper_color)
+                    if [ -n "$best_c" ]; then
+                        set_color "$best_c" >/dev/null 2>&1
+                        LAST_MSG="${GREEN}✔ Auto-detected & applied wallpaper accent:${NC} $best_c"
+                    fi
+                    ;;
+                *"Accent Color"*)
+                    menu_color
+                    ;;
+                *"App/Terminal Background"*|*"Background"*)
+                    menu_app_bg
+                    ;;
+                *"Radius"*|*"Corner"*)
+                    menu_radius
+                    ;;
+                *"Animation"*|*"Effect"*)
+                    menu_animation
+                    ;;
+                *"Navbar"*|*"Top Bar"*)
+                    menu_navbar
+                    ;;
+                *"SDDM Theme"*)
+                    menu_sddm_theme
+                    ;;
+                *"SDDM Wallpaper"*)
+                    menu_sddm_wallpaper
+                    ;;
+                *"SDDM"*|*"Login Screen"*)
+                    menu_sddm_theme
+                    ;;
+                *"Cursor Theme"*)
+                    menu_cursor
+                    ;;
+                *"Cursor Size"*)
+                    menu_cursor_size
+                    ;;
+                *"Window Blur"*)
+                    menu_blur
+                    ;;
+                *"Opacity"*)
+                    menu_opacity
+                    ;;
+                *"Shadow Size"*)
+                    menu_shadow_size
+                    ;;
+                *"Shadow Color"*)
+                    menu_shadow_color
+                    ;;
+                *"Reset"*)
+                    reset_defaults >/dev/null 2>&1
+                    LAST_MSG="${GREEN}✔ Restored Nord defaults${NC}"
+                    ;;
+                *"Exit"*)
+                    echo -e "${CYAN}Have a great day, Wassim!${NC}"
+                    break
+                    ;;
+            esac
+        else
+            echo "1) Switch to LIGHT Mode"
+            echo "2) Switch to DARK Mode"
+            echo "3) Change Wallpaper"
+            echo "4) Auto-detect Best Accent Color from Wallpaper"
+            echo "5) Change Accent Color"
+            echo "6) Change App/Terminal Background"
+            echo "7) Change Window Corner Radius"
+            echo "8) Change Window Animations & Effects"
+            echo "9) Change Navbar / Top Bar (Waybar)"
+            echo "10) Change SDDM Theme (Cyberpunk, Black Hole, Arch...)"
+            echo "11) Change SDDM Wallpaper"
+            echo "12) Change Cursor Theme"
+            echo "13) Change Cursor Size"
+            echo "14) Change Window Blur"
+            echo "15) Change Window Opacity"
+            echo "16) Change Window Shadow Size"
+            echo "17) Change Window Shadow Color"
+            echo "18) Reset to Nord Defaults"
+            echo "19) Exit"
+            read -r -p "Choose option [1-19]: " opt
+            case "$opt" in
+                1) set_mode_light ;;
+                2) set_mode_dark ;;
+                3) menu_wallpaper ;;
+                4) set_autocolor ;;
+                5) menu_color ;;
+                6) menu_app_bg ;;
+                7) menu_radius ;;
+                8) menu_animation ;;
+                9) menu_navbar ;;
+                10) menu_sddm_theme ;;
+                11) menu_sddm_wallpaper ;;
+                12) menu_cursor ;;
+                13) menu_cursor_size ;;
+                14) menu_blur ;;
+                15) menu_opacity ;;
+                16) menu_shadow_size ;;
+                17) menu_shadow_color ;;
+                18) reset_defaults ;;
+                19|0|q|exit) break ;;
+                *) echo "Invalid option" ;;
+            esac
+        fi
+    done
+}
+
+# ------------------------------------------------------------------------------
+# 4. DIRECT CLI DISPATCHER (For one-liner commands)
+# ------------------------------------------------------------------------------
+case "$1" in
+    light|day|classroom)
+        set_mode_light
+        ;;
+    dark|night|focus)
+        set_mode_dark
+        ;;
+    toggle|switch)
+        toggle_theme
+        ;;
+    bgcolor|appbg|termbg|bg-color|app-color|background)
+        if [ -n "$2" ]; then
+            set_app_bg "$2"
+        else
+            menu_app_bg
+        fi
+        ;;
+    wallpaper|wp|bg)
+        if [ "$2" = "sync-sddm" ] || [ "$2" = "sync" ]; then
+            sync_desktop_from_sddm
+        elif [ -n "$2" ]; then
+            set_wallpaper "$2"
+        else
+            menu_wallpaper
+        fi
+        ;;
+    sync-sddm|sync-desktop)
+        sync_desktop_from_sddm
+        ;;
+    color|accent|theme-color)
+        if [ -n "$2" ]; then
+            set_color "$2"
+        else
+            menu_color
+        fi
+        ;;
+    blur|windowblur)
+        if [ -n "$2" ]; then
+            set_blur "$2"
+        else
+            menu_blur
+        fi
+        ;;
+    opacity|transparent|alpha)
+        if [ -n "$2" ]; then
+            set_opacity "$2"
+        else
+            menu_opacity
+        fi
+        ;;
+    shadow|windowshadow)
+        if [ -n "$2" ]; then
+            set_shadow "$2" "$3"
+        else
+            menu_shadow_size
+        fi
+        ;;
+    shadowcolor|shadow-color)
+        if [ -n "$2" ]; then
+            set_shadow_color "$2"
+        else
+            menu_shadow_color
+        fi
+        ;;
+    cursor|pointer)
+        if [ -n "$2" ]; then
+            set_cursor "$2" "$3"
+        else
+            menu_cursor
+        fi
+        ;;
+    radius|rounding|windowradius)
+        if [ -n "$2" ]; then
+            set_radius "$2"
+        else
+            menu_radius
+        fi
+        ;;
+    anim|animation|animations)
+        if [ -n "$2" ]; then
+            set_animation "$2" "$3"
+        else
+            menu_animation
+        fi
+        ;;
+    animspeed|animationspeed)
+        if [ -n "$2" ]; then
+            set_animation "" "$2"
+        else
+            menu_animation
+        fi
+        ;;
+    navbar-color|navbar-mode)
+        case "$2" in
+            mono|monochrome|same|single)
+                /home/wassim/.local/bin/waybar-colors monochrome "$3"
+                ;;
+            normal|reset|candy|default)
+                /home/wassim/.local/bin/waybar-colors normal
+                ;;
+            auto|adaptive|detect|wallpaper)
+                /home/wassim/.local/bin/waybar-colors adaptive "$3"
+                ;;
+            *)
+                /home/wassim/.local/bin/waybar-colors accent "$3"
+                ;;
+        esac
+        ;;
+    navbar|topbar|waybar)
+        case "$2" in
+            color|mode)
+                case "$3" in
+                    mono|monochrome|same|single)
+                        /home/wassim/.local/bin/waybar-colors monochrome "$4"
+                        ;;
+                    normal|reset|candy|default)
+                        /home/wassim/.local/bin/waybar-colors normal
+                        ;;
+                    auto|adaptive|detect|wallpaper)
+                        /home/wassim/.local/bin/waybar-colors adaptive "$4"
+                        ;;
+                    *)
+                        /home/wassim/.local/bin/waybar-colors accent "$4"
+                        ;;
+                esac
+                ;;
+            theme)
+                if [ -n "$3" ]; then
+                    set_navbar_theme "$3"
+                else
+                    menu_navbar
+                fi
+                ;;
+            pos|position)
+                if [ -n "$3" ]; then
+                    set_navbar_position "$3"
+                else
+                    menu_navbar
+                fi
+                ;;
+            height)
+                if [ -n "$3" ]; then
+                    set_navbar_height "$3"
+                else
+                    menu_navbar
+                fi
+                ;;
+            restart)
+                killall waybar 2>/dev/null || true
+                sleep 0.2
+                hyprctl eval 'hl.exec_cmd("waybar")' >/dev/null 2>&1
+                echo -e "${GREEN}✔ Waybar restarted${NC}"
+                ;;
+            *)
+                if [ -n "$2" ]; then
+                    set_navbar_theme "$2"
+                else
+                    menu_navbar
+                fi
+                ;;
+        esac
+        ;;
+    sddm-theme|sddmtheme)
+        if [ -n "$2" ]; then
+            set_sddm_theme "$2" "$3"
+        else
+            menu_sddm_theme
+        fi
+        ;;
+    sddm-wallpaper|sddmwallpaper)
+        if [ -n "$2" ]; then
+            set_sddm_wallpaper "$2"
+        else
+            menu_sddm_wallpaper
+        fi
+        ;;
+    sddm|login)
+        case "$2" in
+            theme)
+                if [ -n "$3" ]; then
+                    set_sddm_theme "$3" "$4"
+                else
+                    menu_sddm_theme
+                fi
+                ;;
+            wallpaper|bg)
+                if [ -n "$3" ]; then
+                    set_sddm_wallpaper "$3"
+                else
+                    menu_sddm_wallpaper
+                fi
+                ;;
+            sync)
+                sync_sddm_wallpaper
+                ;;
+            preview)
+                preview_sddm
+                ;;
+            *)
+                if [ -n "$2" ]; then
+                    set_sddm_theme "$2" "$3"
+                else
+                    menu_sddm_theme
+                fi
+                ;;
+        esac
+        ;;
+    autocolor|auto-color|detect-color|wallpaper-color)
+        set_autocolor "$2"
+        ;;
+    reset)
+        reset_defaults
+        ;;
+    help|--help|-h)
+        echo "Usage: theme [command] [args]"
+        echo ""
+        echo "Interactive mode:"
+        echo "  theme                       (or 'rice', 'customize')"
+        echo ""
+        echo "Quick Theme Modes:"
+        echo "  light                       Switch to Light Mode"
+        echo "  dark                        Switch to Dark Mode"
+        echo "  toggletheme                 Toggle Light/Dark Mode"
+        echo ""
+        echo "Direct CLI commands:"
+        echo "  wallpaper [path]            Set desktop wallpaper"
+        echo "  autocolor [path]            Auto-detect & apply best accent color from wallpaper"
+        echo "  color [hex]                 Set accent color (borders, clock, rofi, window title)"
+        echo "  bgcolor [hex]               Set app & terminal background (e.g. 000000)"
+        echo "  radius [number]             Set window corner radius (e.g. 0 for square, 8 for default)"
+        echo "  anim [effect] [speed]       Set animation effect (smooth, bouncy, jelly, slide, snappy, disabled) and speed"
+        echo "  navbar [theme|pos|height]   Control top bar layout (transparent, floating-glass, candy-pills, etc.)"
+        echo "  navbar [accent|mono|normal|adaptive] Set navbar color mode"
+        echo "  sddm-theme [name]           Set SDDM theme (cyberpunk, black_hole, pixel_sakura, archlinux-simple, maldives...)"
+        echo "  sddm-wallpaper [path]       Set SDDM wallpaper (sync or custom image)"
+        echo "  sddm preview                Test preview the login screen in a live 6s window"
+        echo "  windowblur [number]         Set blur size (0 to disable)"
+        echo "  windowopacity [number]      Set opacity (e.g. 0.85 or 1.0)"
+        echo "  windowshadow [range]        Set shadow range (0 to disable)"
+        echo "  shadowcolor [hex]           Set shadow color"
+        echo "  cursor [theme] [size]       Set cursor theme and size"
+        echo "  theme reset                 Reset to default Nord aesthetic"
+        ;;
+    *)
+        if [ -n "$1" ]; then
+            echo -e "${RED}Unknown command: $1${NC}. Run 'theme --help' for usage."
+        else
+            show_menu
+        fi
+        ;;
+esac

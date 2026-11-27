@@ -1,0 +1,17 @@
+* {
+	/* Theme Colors - Nord Light */
+	bg: 		#eceff4;
+	bg2: 		#d8dee9;
+	
+	fg: 		#2e3440;
+	
+	transparent: 	rgba(0,0,0,0);
+	black:		rgba(236,239,244,0.92);
+
+	red: 		#bf616a;
+	green: 		#a3be8c;
+	yellow: 	#ebcb8b;
+	blue: 		#5e81ac;
+	magenta:	#b48ead;
+	cyan: 		#5e81ac;
+}

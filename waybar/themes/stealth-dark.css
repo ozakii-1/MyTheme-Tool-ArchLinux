@@ -1,0 +1,70 @@
+@import "colors.css";
+
+/* Stealth Dark Matte Waybar */
+
+* {
+    border: none;
+    border-radius: 0;
+    font-family: "JetBrainsMono Nerd Font", "Ubuntu Nerd Font", monospace;
+    font-size: 13px;
+    font-weight: bold;
+    min-height: 0;
+}
+
+window#waybar {
+    background-color: rgba(18, 19, 26, 0.95);
+    border: 1px solid rgba(50, 52, 68, 0.7);
+    border-radius: 8px;
+    color: #e0e2ea;
+}
+
+#workspaces {
+    background-color: rgba(28, 29, 40, 0.8);
+    border-radius: 6px;
+    margin: 4px 6px;
+    padding: 0 4px;
+}
+
+#workspaces button {
+    padding: 0 8px;
+    margin: 2px 2px;
+    border-radius: 4px;
+    color: #7b8196;
+    background-color: transparent;
+    transition: all 0.2s ease-in-out;
+}
+
+#workspaces button:hover {
+    color: @accent;
+}
+
+#workspaces button.active {
+    background-color: @accent;
+    color: #12131a;
+    font-weight: 800;
+}
+
+#window {
+    color: @window-title;
+    padding: 0 10px;
+    font-weight: 600;
+}
+
+#clock {
+    color: @accent;
+    padding: 2px 14px;
+    font-weight: 700;
+}
+
+#cpu, #temperature, #custom-fan, #memory, #power-profiles-daemon, #backlight, #pulseaudio, #battery, #tray {
+    padding: 2px 8px;
+    margin: 4px 2px;
+    color: #9da3ba;
+}
+
+#cpu { color: #81a1c1; }
+#temperature { color: #d08770; }
+#memory { color: #b48ead; }
+#pulseaudio { color: #a3be8c; }
+#battery { color: #a3be8c; }
+#tray { margin-right: 6px; }

@@ -1,0 +1,153 @@
+@import "colors.css";
+
+/* Fully Transparent Nord Waybar Styling */
+
+* {
+    border: none;
+    border-radius: 0;
+    font-family: "JetBrainsMono Nerd Font", "Ubuntu Nerd Font", monospace;
+    font-size: 13px;
+    font-weight: bold;
+    min-height: 0;
+}
+
+window#waybar {
+    background-color: transparent;
+    border: none;
+    color: @text-main;
+}
+
+window#waybar.hidden {
+    opacity: 0.2;
+}
+
+#workspaces {
+    background-color: transparent;
+    margin: 4px 4px 4px 6px;
+    border-radius: 0;
+    padding: 0;
+}
+
+#workspaces button {
+    padding: 0 8px;
+    margin: 2px 2px;
+    border-radius: 6px;
+    color: @text-dim;
+    background-color: transparent;
+    border: none;
+    transition: all 0.2s ease-in-out;
+}
+
+#workspaces button:hover {
+    color: @accent;
+}
+
+#workspaces button.active {
+    background-color: transparent;
+    color: @accent;
+    font-weight: 800;
+}
+
+#workspaces button.urgent {
+    color: #bf616a;
+}
+
+#window {
+    color: @window-title;
+    padding: 0 10px;
+    font-weight: 600;
+}
+
+#clock {
+    background-color: transparent;
+    color: @accent;
+    padding: 2px 14px;
+    margin: 4px 0;
+    border: none;
+}
+
+#cpu,
+#temperature,
+#custom-fan,
+#memory,
+#power-profiles-daemon,
+#backlight,
+#pulseaudio,
+#battery,
+#tray {
+    padding: 2px 8px;
+    margin: 4px 2px;
+    border-radius: 0;
+    background-color: transparent;
+    border: none;
+    color: @text-dim;
+}
+
+#cpu {
+    color: #81a1c1;
+}
+
+#temperature {
+    color: #d08770;
+}
+
+#temperature.critical {
+    color: #bf616a;
+}
+
+#custom-fan {
+    color: #8fbcbb;
+}
+
+#memory {
+    color: #b48ead;
+}
+
+#power-profiles-daemon {
+    color: #ebcb8b;
+    font-weight: 600;
+}
+
+#power-profiles-daemon.performance {
+    color: #bf616a;
+}
+
+#power-profiles-daemon.balanced {
+    color: @accent;
+}
+
+#power-profiles-daemon.power-saver {
+    color: #a3be8c;
+}
+
+#backlight {
+    color: #ebcb8b;
+}
+
+#pulseaudio {
+    color: #a3be8c;
+}
+
+#pulseaudio.muted {
+    color: #bf616a;
+}
+
+#battery {
+    color: #a3be8c;
+}
+
+#battery.charging {
+    color: @accent;
+}
+
+#battery.warning:not(.charging) {
+    color: #ebcb8b;
+}
+
+#battery.critical:not(.charging) {
+    color: #bf616a;
+}
+
+#tray {
+    margin-right: 6px;
+}

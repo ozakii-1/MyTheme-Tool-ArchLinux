@@ -1,0 +1,154 @@
+@import "colors.css";
+
+/* Vibrant Candy Pastel Pill Badges - Deep Dark Frosted Glass */
+
+* {
+    border: none;
+    border-radius: 0;
+    font-family: "JetBrainsMono Nerd Font", "Ubuntu Nerd Font", monospace;
+    font-size: 13px;
+    font-weight: bold;
+    min-height: 0;
+}
+
+window#waybar {
+    background-color: transparent;
+    color: @text-main;
+}
+
+#workspaces {
+    background-color: @ws-bg;
+    border: 1px solid @ws-border;
+    border-radius: 12px;
+    margin: 4px 6px;
+    padding: 0 4px;
+}
+
+#workspaces button {
+    padding: 0 8px;
+    margin: 2px 2px;
+    border-radius: 10px;
+    color: @text-main;
+    background-color: transparent;
+    transition: all 0.2s ease-in-out;
+}
+
+#workspaces button:hover {
+    color: @accent;
+    background-color: rgba(255, 255, 255, 0.12);
+}
+
+#workspaces button.active {
+    background-color: @accent;
+    color: #000000;
+    font-weight: 800;
+}
+
+#window {
+    background-color: @window-bg;
+    border: 1px solid @window-border;
+    border-radius: 12px;
+    color: @window-title;
+    padding: 2px 14px;
+    margin: 4px 4px;
+    font-weight: 600;
+}
+
+#clock {
+    background-color: @clock-bg;
+    border: 1px solid @clock-border;
+    border-radius: 12px;
+    color: @clock-color;
+    padding: 2px 16px;
+    margin: 4px 0;
+}
+
+#cpu {
+    background-color: @cpu-bg;
+    border: 1px solid @cpu-border;
+    color: @cpu-color;
+    border-radius: 12px;
+    padding: 2px 10px;
+    margin: 4px 2px;
+}
+
+#temperature {
+    background-color: @temp-bg;
+    border: 1px solid @temp-border;
+    color: @temp-color;
+    border-radius: 12px;
+    padding: 2px 10px;
+    margin: 4px 2px;
+}
+
+#custom-fan {
+    background-color: @fan-bg;
+    border: 1px solid @fan-border;
+    color: @fan-color;
+    border-radius: 12px;
+    padding: 2px 10px;
+    margin: 4px 2px;
+}
+
+#memory {
+    background-color: @ram-bg;
+    border: 1px solid @ram-border;
+    color: @ram-color;
+    border-radius: 12px;
+    padding: 2px 10px;
+    margin: 4px 2px;
+}
+
+#power-profiles-daemon {
+    background-color: @power-bg;
+    border: 1px solid @power-border;
+    color: @power-color;
+    border-radius: 12px;
+    padding: 2px 10px;
+    margin: 4px 2px;
+}
+
+#backlight {
+    background-color: @brightness-bg;
+    border: 1px solid @brightness-border;
+    color: @brightness-color;
+    border-radius: 12px;
+    padding: 2px 10px;
+    margin: 4px 2px;
+}
+
+#pulseaudio {
+    background-color: @volume-bg;
+    border: 1px solid @volume-border;
+    color: @volume-color;
+    border-radius: 12px;
+    padding: 2px 10px;
+    margin: 4px 2px;
+}
+
+#battery {
+    background-color: @battery-bg;
+    border: 1px solid @battery-border;
+    color: @battery-color;
+    border-radius: 12px;
+    padding: 2px 10px;
+    margin: 4px 2px;
+}
+
+#tray {
+    background-color: @tray-bg;
+    border: 1px solid @tray-border;
+    border-radius: 12px;
+    padding: 2px 10px;
+    margin: 4px 2px;
+    color: @tray-color;
+}
+
+#network {
+    background-color: @wifi-bg;
+    border: 1px solid @wifi-border;
+    color: @wifi-color;
+    border-radius: 12px;
+    padding: 2px 10px;
+    margin: 4px 2px;
+}

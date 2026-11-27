@@ -1,0 +1,59 @@
+/* Waybar Dynamic Modular Color System */
+@define-color accent #c25afe;
+@define-color window-title #c25afe;
+@define-color text-main #eceff4;
+@define-color text-dim #d8dee9;
+@define-color bar-bg transparent;
+@define-color bar-border transparent;
+
+@define-color ws-color #8875ea;
+@define-color ws-bg rgba(136, 117, 234, 0.18);
+@define-color ws-border rgba(136, 117, 234, 0.35);
+
+@define-color window-color #6c78ea;
+@define-color window-bg rgba(108, 120, 234, 0.18);
+@define-color window-border rgba(108, 120, 234, 0.35);
+
+@define-color clock-color #c888ea;
+@define-color clock-bg rgba(200, 136, 234, 0.18);
+@define-color clock-border rgba(200, 136, 234, 0.35);
+
+@define-color cpu-color #ea8cd4;
+@define-color cpu-bg rgba(234, 140, 212, 0.18);
+@define-color cpu-border rgba(234, 140, 212, 0.35);
+
+@define-color temp-color #ea8ca6;
+@define-color temp-bg rgba(234, 140, 166, 0.18);
+@define-color temp-border rgba(234, 140, 166, 0.35);
+
+@define-color fan-color #ead582;
+@define-color fan-bg rgba(234, 213, 130, 0.18);
+@define-color fan-border rgba(234, 213, 130, 0.35);
+
+@define-color ram-color #ea947b;
+@define-color ram-bg rgba(234, 148, 123, 0.18);
+@define-color ram-border rgba(234, 148, 123, 0.35);
+
+@define-color power-color #8cc8ea;
+@define-color power-bg rgba(140, 200, 234, 0.18);
+@define-color power-border rgba(140, 200, 234, 0.35);
+
+@define-color brightness-color #e2ea8c;
+@define-color brightness-bg rgba(226, 234, 140, 0.18);
+@define-color brightness-border rgba(226, 234, 140, 0.35);
+
+@define-color volume-color #8cead3;
+@define-color volume-bg rgba(140, 234, 211, 0.18);
+@define-color volume-border rgba(140, 234, 211, 0.35);
+
+@define-color battery-color #b2ea8c;
+@define-color battery-bg rgba(178, 234, 140, 0.18);
+@define-color battery-border rgba(178, 234, 140, 0.35);
+
+@define-color tray-color #8cea9f;
+@define-color tray-bg rgba(140, 234, 159, 0.18);
+@define-color tray-border rgba(140, 234, 159, 0.35);
+
+@define-color wifi-color #ea7586;
+@define-color wifi-bg rgba(234, 117, 134, 0.18);
+@define-color wifi-border rgba(234, 117, 134, 0.35);
