@@ -48,15 +48,19 @@ ln -sf "$LOCAL_BIN/sddm-theme" "$LOCAL_BIN/sddmtheme" 2>/dev/null || true
 ln -sf "$LOCAL_BIN/navbar" "$LOCAL_BIN/waybar-theme" 2>/dev/null || true
 
 echo ""
-echo "✅ Installation complete!"
+echo "✅ User configs installed!"
 echo ""
-echo "Next steps:"
+echo "📋 Next steps:"
 echo "1. Add ~/.local/bin to PATH in your shell config (.bashrc/.zshrc):"
 echo '   export PATH="$HOME/.local/bin:$PATH"'
 echo ""
 echo "2. Install required fonts:"
 echo "   sudo pacman -S ttf-jetbrains-mono-nerd ttf-ubuntu-nerd"
 echo ""
-echo "3. Restart Hyprland (Mod+Shift+R) or re-login"
+echo "3. Install SDDM themes (optional, requires sudo):"
+echo "   sudo ./scripts/install-sddm-themes.sh"
+echo "   # Then: theme sddm-theme sddm-astronaut-theme astronaut"
 echo ""
-echo "4. Run 'theme' to open the interactive menu"
+echo "4. Restart Hyprland (Mod+Shift+R) or re-login"
+echo ""
+echo "5. Run 'theme' to open the interactive menu"
