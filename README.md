@@ -82,18 +82,38 @@ Run `theme` without args for full interactive menu with live preview.
 
 ## Installation
 
-### Quick Install (New System)
+### Fresh Arch Install → Restore Exact Theme (Copy-Paste)
 
 ```bash
-# 1. Clone repo
-git clone https://github.com/YOUR_USERNAME/terminal-theme.git ~/terminal-theme
-cd ~/terminal-theme
+# 1. Install base packages
+sudo pacman -S hyprland waybar kitty wezterm rofi-wayland dunst hyprpaper hyprlock starship gum python-pillow sddm qt6-base ttf-jetbrains-mono-nerd ttf-ubuntu-nerd git base-devel
 
-# 2. Run installer
+# 2. Enable SDDM
+sudo systemctl enable sddm
+
+# 3. Clone & install theme
+git clone https://github.com/ozakii-1/MyTheme-Tool-ArchLinux.git ~/MyTheme-Tool-ArchLinux
+cd ~/MyTheme-Tool-ArchLinux
 chmod +x install.sh
 ./install.sh
 
-# 3. Restart Hyprland (Mod+Shift+R) or re-login
+# 4. Add scripts to PATH
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+source ~/.bashrc
+
+# 5. Reboot
+reboot
+```
+
+### Quick Install (Already Have Arch + Hyprland)
+
+```bash
+git clone https://github.com/ozakii-1/MyTheme-Tool-ArchLinux.git ~/MyTheme-Tool-ArchLinux
+cd ~/MyTheme-Tool-ArchLinux
+chmod +x install.sh
+./install.sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+source ~/.bashrc
 ```
 
 ### Manual Install
